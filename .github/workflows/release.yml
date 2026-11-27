@@ -12,12 +12,13 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  # Builds and tests once; everything published is this job's artifact. The publishing jobs each
+  # need only this one, so one registry failing doesn't hold back the others, and "Re-run failed
+  # jobs" retries just the failed one with the same files (maintainer review b5c54ee, 9).
+  build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-    env:
-      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,25 +42,44 @@ jobs:
           node "out/stet-$VERSION.mjs" --help > /dev/null
           (cd out && sha256sum * > SHA256SUMS.txt)
           node scripts/release.mjs notes "$VERSION" > notes.md
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "Stet $VERSION" --notes-file notes.md
       - uses: actions/upload-artifact@v4
         with:
-          name: vsix
-          path: out/stet-vscode-${{ env.VERSION }}.vsix
+          name: release
+          path: |
+            out
+            notes.md
           if-no-files-found: error
-      - name: Publish to Open VSX
-        if: env.OVSX_PAT != ''
-        run: npx --yes ovsx publish "out/stet-vscode-$VERSION.vsix" -p "$OVSX_PAT"
 
-  # The .vsix the release job built and tested, to the VS Code Marketplace. The Marketplace trusts
+  # The GitHub release with the built files. Safe to run again: a release that exists already
+  # gets the same files uploaded over its own.
+  github:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/out/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/out/* --verify-tag --title "Stet $VERSION" --notes-file release/notes.md
+          fi
+
+  # The .vsix the build job built and tested, to the VS Code Marketplace. The Marketplace trusts
   # this workflow file of this repository (a Trusted Publishing policy on the publisher), so only
   # this job gets an OIDC token; it runs no tests or build scripts. --skip-duplicate: a re-run
   # after the version is already live succeeds.
   marketplace:
-    needs: release
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -73,7 +93,29 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
-          name: vsix
-          path: out
+          name: release
+          path: release
       - name: Publish to the VS Code Marketplace
-        run: npm exec -w stet-vscode -- vsce publish --oidc --skip-duplicate --packagePath "$GITHUB_WORKSPACE/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix"
+        run: npm exec -w stet-vscode -- vsce publish --oidc --skip-duplicate --packagePath "$GITHUB_WORKSPACE/release/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix"
+
+  # The same .vsix to Open VSX, once the OVSX_PAT secret exists.
+  openvsx:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: env.OVSX_PAT != ''
+        with:
+          name: release
+          path: release
+      - uses: actions/setup-node@v4
+        if: env.OVSX_PAT != ''
+        with:
+          node-version: 22
+      - name: Publish to Open VSX
+        if: env.OVSX_PAT != ''
+        run: npx --yes ovsx publish "release/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix" -p "$OVSX_PAT" --skip-duplicate

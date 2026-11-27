@@ -11,7 +11,7 @@ import { fitsInline, itemDiff, LineIndex, toLf } from "./text.js";
 
 export type LongMode = Settings["longChanges"];
 
-class StetComment implements vscode.Comment {
+export class StetComment implements vscode.Comment {
   mode = vscode.CommentMode.Preview;
   constructor(
     public body: vscode.MarkdownString,

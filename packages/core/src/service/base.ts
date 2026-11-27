@@ -38,7 +38,6 @@ export class ReviewBase {
     const stillOpen: Accepted[] = [];
     const headBlobs = new Map<string, string | null>();
     for (const it of pending) {
-      const applied = it.resolution.appliedText;
       if (it.kind !== "modify") {
         // Compare content, not just existence: a replaced binary exists before and after.
         const state = await this.stet.wholeFileState(it, view);
@@ -62,9 +61,18 @@ export class ReviewBase {
       }
       if (since.committed) {
         const f = await view.read(it.file);
-        const probe = { ...it, oldText: applied, newText: applied, range: { start: it.range.start, end: it.range.start + applied.length } };
+        const inHead = !!f && this.holdsApplied(it, f.text);
+        // A commit of other hunks of the file (`git add -p`, a hunk staged before): HEAD still has
+        // the passage as before the accept, and the working copy has the change. Still open, with
+        // HEAD's file as it is now (maintainer review b5c54ee round 2, 1).
+        if (!inHead && f && (await this.onlyInWorkingCopy(it, f.text))) {
+          it.resolution.headBlob = headBlobs.get(it.file) ?? null;
+          await this.stet.store.putItem(it);
+          stillOpen.push(it);
+          continue;
+        }
         it.resolution.committed = head;
-        if (!f || !anchor(probe, f.text)) it.resolution.committedWithEdits = true;
+        if (!inHead) it.resolution.committedWithEdits = true;
         await this.stet.store.putItem(it);
       } else stillOpen.push(it);
     }
@@ -168,6 +176,19 @@ export class ReviewBase {
     const s = await this.stet.store.state();
     s.mainHead = head;
     await this.stet.store.saveState(s);
+  }
+
+  /**
+   * Whether an accepted item is in the working copy but not in `headText`: HEAD still holds the
+   * passage as the agent found it, and the saved file holds the change as accepted.
+   */
+  private async onlyInWorkingCopy(it: Accepted, headText: string): Promise<boolean> {
+    if (!anchor(it, headText, await this.stet.refText(it))) return false;
+    const w = await this.stet
+      .workingView()
+      .read(it.file)
+      .catch(() => null);
+    return !!w && this.holdsApplied(it, w.text);
   }
 
   /** Whether `text` already holds an accepted item's applied text where the item was. */

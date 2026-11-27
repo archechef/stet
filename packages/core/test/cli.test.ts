@@ -193,8 +193,12 @@ describe("the command line", () => {
     const [it] = (await s.submit("a", { title: "t" })).items;
     edit(repo, "main.tex", "In this work we study the problem of reviewing changes.", "Here we look at something else.");
     expect(stet(repo, "review").out).toMatch(
-      new RegExp(`Not found in your file any more \\(you edited there\\): ${it!.id.replace(".", "\\.")}\\. Accept with your own text`),
+      new RegExp(
+        `Not found in your file any more \\(you edited there\\): ${it!.id.replace(".", "\\.")}\\. Reject it, or ask the agent for a revision against your current text`,
+      ),
     );
+    // Not accept --text: it still needs the passage it can't find (maintainer review b5c54ee round 2, 10).
+    expect(stet(repo, "review").out).not.toContain("--text");
   });
 
   it("accepts and rejects a whole round by its id", async () => {

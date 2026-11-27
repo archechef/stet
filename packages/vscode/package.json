@@ -281,6 +281,24 @@
         "icon": "$(check)"
       },
       {
+        "command": "stet.resolveAllNotes",
+        "title": "Resolve all notes",
+        "category": "Stet",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "stet.sendDraftNote",
+        "title": "Send note",
+        "category": "Stet",
+        "icon": "$(send)"
+      },
+      {
+        "command": "stet.discardDraftNote",
+        "title": "Discard note",
+        "category": "Stet",
+        "icon": "$(trash)"
+      },
+      {
         "command": "stet.reopenNote",
         "title": "Reopen note",
         "category": "Stet",
@@ -552,6 +570,11 @@
         {
           "command": "stet.undoLast",
           "when": "view == stet.review && stet.canUndo",
+          "group": "navigation@1"
+        },
+        {
+          "command": "stet.resolveAllNotes",
+          "when": "view == stet.review && stet.openNotes",
           "group": "navigation@1"
         },
         {
@@ -862,6 +885,18 @@
           "when": "false"
         },
         {
+          "command": "stet.resolveAllNotes",
+          "when": "stet.openNotes"
+        },
+        {
+          "command": "stet.sendDraftNote",
+          "when": "false"
+        },
+        {
+          "command": "stet.discardDraftNote",
+          "when": "false"
+        },
+        {
           "command": "stet.showNote",
           "when": "false"
         },
@@ -907,6 +942,16 @@
           "command": "stet.resolveNote",
           "group": "inline",
           "when": "commentController == stet && commentThread =~ /^N\\d+$/"
+        },
+        {
+          "command": "stet.sendDraftNote",
+          "group": "inline@1",
+          "when": "commentController == stet && commentThread == draftNote"
+        },
+        {
+          "command": "stet.discardDraftNote",
+          "group": "inline@2",
+          "when": "commentController == stet && commentThread == draftNote"
         }
       ],
       "editor/context": [

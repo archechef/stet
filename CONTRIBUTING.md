@@ -87,17 +87,17 @@ The `.vsix` contains the extension and its own copy of the `stet` CLI. Users nee
    git push && git push origin v0.4.0
    ```
 
-The tag starts `.github/workflows/release.yml`. It checks that every version matches the tag, builds, runs the tests and creates a GitHub release with:
+The tag starts `.github/workflows/release.yml`. Its `build` job checks that every version matches the tag (the lock file included), builds and runs the tests. Three jobs then publish its files, each on its own, so one failing holds back none of the others and **Re-run failed jobs** retries only that one, with the same files. The `github` job creates the GitHub release (or, run again, uploads the same files over its own) with:
 - `stet-vscode-<version>.vsix`, the VS Code extension;
 - `stet-<version>.mjs`, the whole CLI in one file (`node stet-<version>.mjs`, Node.js 22 or newer);
 - `SHA256SUMS.txt`;
 - the changelog section as release notes.
 
-**VS Code Marketplace** (publisher `archechef`): the workflow's `marketplace` job publishes the same `.vsix` once the GitHub release exists, with `vsce publish --oidc`. It uses the Marketplace's Trusted Publishing: the publisher has a policy (Marketplace → *Manage* → `archechef` → **Trusted Publishing**) that trusts `release.yml` of `archechef/stet`, with no GitHub environment, so no token is stored anywhere. Only that job may request GitHub's OIDC token (`id-token: write`); it runs no tests or build scripts. Renaming the workflow file or the repository needs a new policy. A re-run after the version is already live succeeds (`--skip-duplicate`); Microsoft checks a new version for a few minutes before it is live.
+**VS Code Marketplace** (publisher `archechef`): the workflow's `marketplace` job publishes the same `.vsix`, with `vsce publish --oidc`. It uses the Marketplace's Trusted Publishing: the publisher has a policy (Marketplace → *Manage* → `archechef` → **Trusted Publishing**) that trusts `release.yml` of `archechef/stet`, with no GitHub environment, so no token is stored anywhere. Only that job may request GitHub's OIDC token (`id-token: write`); it runs no tests or build scripts. Renaming the workflow file or the repository needs a new policy. A re-run after the version is already live succeeds (`--skip-duplicate`); Microsoft checks a new version for a few minutes before it is live.
 
-If the job fails, upload by hand: download `stet-vscode-<version>.vsix` from the GitHub release, then at [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) open the extension's **⋯** menu → **Update** and upload the file.
+If the job keeps failing, upload by hand: download `stet-vscode-<version>.vsix` from the GitHub release (or the run's `release` artifact), then at [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) open the extension's **⋯** menu → **Update** and upload the file.
 
-**Open VSX** (VSCodium, Cursor and others): the release workflow publishes there by itself once the repository secret `OVSX_PAT` exists (Settings → Secrets and variables → Actions), a token from open-vsx.org.
+**Open VSX** (VSCodium, Cursor and others): the workflow's `openvsx` job publishes there once the repository secret `OVSX_PAT` exists (Settings → Secrets and variables → Actions), a token from open-vsx.org; an expired token fails only that job.
 
 If a release fails after the tag was pushed, fix the problem, then move the tag: `git tag -f v0.4.0 && git push -f origin v0.4.0` (delete a half-created GitHub release first).
 

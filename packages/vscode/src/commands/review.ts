@@ -575,6 +575,10 @@ export class ReviewCommands {
     this.onlyOne("Edit & accept", t.item, arg, all);
     const { project: p, item } = t;
     if (item.kind !== "modify") return void vscode.window.showInformationMessage(`${item.id} changes a whole file; it can only be accepted or rejected.`);
+    // Already being edited in its tab, with wording not saved yet: that tab, as it is
+    // (maintainer review b5c54ee round 2, 2).
+    const uri = EditFiles.uriFor(p, item).toString();
+    if (vscode.workspace.textDocuments.some((d) => d.uri.toString() === uri && d.isDirty)) return this.editInTab(p, item);
     // Your wording, if you have one (from a review document).
     let start = item.draft ?? item.newText;
     // The input box shows one line of about 80 characters: anything longer is edited in a tab,
@@ -681,10 +685,16 @@ export class ReviewCommands {
    * pending; Accept above the text or in the title bar accepts it with it. `text`: what to start
    * from, if not the saved wording (typed in the input box first).
    */
-  private async editInTab(p: Project, item: Item, text: string): Promise<void> {
+  /**
+   * The change's tab, starting with `text` (the box's text, or the wording to edit); without
+   * `text`, or with unsaved wording in the tab, the tab as it is: what you typed there is never
+   * replaced.
+   */
+  private async editInTab(p: Project, item: Item, text?: string): Promise<void> {
     const doc = await vscode.workspace.openTextDocument(EditFiles.uriFor(p, item));
     const ed = await vscode.window.showTextDocument(doc, { preview: false, viewColumn: this.ext.navigation.columnFor(doc.uri) });
-    if (toLf(doc.getText()) !== text) await ed.edit((e) => e.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text));
+    if (text !== undefined && !doc.isDirty && toLf(doc.getText()) !== text)
+      await ed.edit((e) => e.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text));
   }
 
   async comment(arg: unknown, all?: unknown): Promise<void> {
@@ -809,7 +819,7 @@ export class ReviewCommands {
     const p = await this.ext.setupWizard.pickProject();
     if (!p) return;
     await this.ext.run(p, async () => {
-      for (const d of vscode.workspace.textDocuments) if (d.isDirty && p.relPath(d.uri)) await d.save();
+      await this.ext.saveFiles(p);
       const changed = await p.stet.shareEdits();
       announce(
         changed ? "$(cloud-upload) Stet: shared your edits; agents pick them up at their next sync" : "$(check) Stet: agents already see your edits",

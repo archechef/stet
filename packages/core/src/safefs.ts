@@ -3,8 +3,8 @@
  * Lexical path checks are not enough: `alias/new.tex` is harmless as text but may lead
  * elsewhere if `alias` is a link. Like git, Stet does not write beyond a link.
  */
-import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { chmod, lstat, mkdir, open, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isInside, samePath } from "./paths.js";
 
@@ -87,12 +87,40 @@ export async function prepare(root: string, t: Target): Promise<string[]> {
   return created;
 }
 
-/** Write a file by creating a new file next to it and renaming it over the destination (never writes through a link). */
-export async function replaceFile(path: string, data: string | Buffer): Promise<void> {
+/**
+ * Create `tmp` with `data`, with the permissions of the file it replaces (`like`, a regular file)
+ * or `mode`: created private, then given them, so a private file's content is never readable by
+ * others on the way, and an executable stays executable (maintainer review b5c54ee, 2). Without
+ * either, a new file gets the usual permissions (umask).
+ */
+async function writeTemp(tmp: string, data: string | Buffer, like: Stats | null, mode?: number): Promise<void> {
+  const want = like?.isFile() ? like.mode & 0o777 : mode;
+  if (want === undefined) return writeFile(tmp, data, { flag: "wx" });
+  await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
+  try {
+    await chmod(tmp, want);
+  } catch (e) {
+    await rm(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** The permission bits of the regular file at `path`, or undefined. */
+export async function fileMode(path: string): Promise<number | undefined> {
+  const st = await lstatOrNull(path);
+  return st?.isFile() ? st.mode & 0o777 : undefined;
+}
+
+/**
+ * Write a file by creating a new file next to it and renaming it over the destination (never
+ * writes through a link). Keeps the permissions of the file it replaces; `mode`: those of a file
+ * that doesn't exist (any more), such as one put back.
+ */
+export async function replaceFile(path: string, data: string | Buffer, mode?: number): Promise<void> {
   const st = await lstatOrNull(path);
   if (st?.isSymbolicLink()) await removeLink(path);
   const tmp = `${path}.stet-${process.pid}-${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(tmp, data, { flag: "wx" });
+  await writeTemp(tmp, data, st, mode);
   try {
     await rename(tmp, path);
   } catch (e) {
@@ -113,7 +141,7 @@ export async function writeInside(root: string, rel: string, data: string | Buff
   const st = await lstatOrNull(t.path);
   if (st?.isSymbolicLink()) await removeLink(t.path);
   const tmp = `${t.path}.stet-${process.pid}-${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(tmp, data, { flag: "wx" });
+  await writeTemp(tmp, data, st);
   if (!(await where())) {
     await rm(tmp, { force: true });
     throw new UnsafePathError(`${rel}: its folder was replaced by a link while Stet wrote it`);

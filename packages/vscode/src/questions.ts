@@ -1,5 +1,5 @@
 /** The questions the extension asks, and their answers: before accepting, finishing, archiving. No `vscode` import. */
-import { plural, StetError } from "@stet/core";
+import { type Note, plural, StetError } from "@stet/core";
 
 /** The button of Finish review's question that saves unsaved editors into the commit. */
 export const FINISH_SAVE = "Save and commit";
@@ -169,4 +169,13 @@ export function offerContrastStyle(s: { highContrast: boolean; inProject: boolea
  */
 export function failedAcceptActions(ids: readonly string[], e: unknown): string[] {
   return ids.length === 1 && e instanceof StetError && e.lost.includes(ids[0]!) ? ["Reject…", "Revise…"] : [];
+}
+
+/** *Resolve all notes*: how many, and for which agents; they can be reopened from History. */
+export function resolveNotesQuestion(notes: readonly Pick<Note, "id" | "agent">[]): { message: string; detail: string } {
+  const agents = [...new Set(notes.map((n) => n.agent))];
+  return {
+    message: `Resolve ${notes.length === 1 ? `note ${notes[0]!.id}` : `all ${plural(notes.length, "open note")}`}?`,
+    detail: `Your ${notes.length === 1 ? "note" : "notes"} for ${agents.join(", ")}. Resolved notes move to History, where you can reopen them.`,
+  };
 }

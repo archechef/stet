@@ -36,6 +36,7 @@ import { Project } from "./project.js";
 import { REVIEW_SCHEME, ReviewFiles, type ReviewHost } from "./review.js";
 import { itemLabel, statusView } from "./rows.js";
 import { cliCommand, installCli, isManaged } from "./runtime.js";
+import { saveDocuments } from "./save.js";
 import { GROUP_BY, LONG_MODES, NEW_TEXT_STYLES, PREVIEW_PLACES, setting, type Toggle } from "./settings.js";
 import { SetupWizard } from "./setup.js";
 import { changeAt, changesAt, esc, noLinks, oneLine } from "./text.js";
@@ -401,6 +402,7 @@ export class StetExtension implements Host, vscode.Disposable {
       ["stet.hasAgents", snaps.some((s) => s.agents.some((a) => a.state === "active"))],
       ["stet.uncommitted", uncommitted > 0],
       ["stet.unshared", unshared.length > 0],
+      ["stet.openNotes", snaps.some((s) => s.notes.some((n) => n.state === "open"))],
     ];
     await Promise.all(context.map(([k, v]) => vscode.commands.executeCommand("setContext", k, v)));
   }
@@ -585,12 +587,9 @@ export class StetExtension implements Host, vscode.Disposable {
     return true;
   }
 
-  /** Save open, modified documents for `files` before Stet writes to disk. */
-  async saveFiles(p: Project, files: string[]): Promise<void> {
-    for (const d of vscode.workspace.textDocuments) {
-      const rel = p.relPath(d.uri);
-      if (rel && files.includes(rel) && d.isDirty) await d.save();
-    }
+  /** Save open, modified documents for `files` (without: all of the project's); throws if one isn't saved (`saveDocuments`). */
+  async saveFiles(p: Project, files?: readonly string[]): Promise<void> {
+    await saveDocuments(vscode.workspace.textDocuments, (d) => p.relPath(d.uri), files);
   }
 
   async run<T>(p: Project | undefined, fn: () => Promise<T>): Promise<T | undefined> {
@@ -809,6 +808,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<TestApi> {
   reg("stet.replyThread", (r) => ext.notes.replyThread(r as vscode.CommentReply, threads));
   reg("stet.noteForAgent", () => ext.notes.noteForAgent());
   reg("stet.resolveNote", (a) => ext.notes.resolveNote(a));
+  reg("stet.sendDraftNote", (t) => ext.notes.sendDraftNote(t as vscode.CommentThread));
+  reg("stet.discardDraftNote", (t) => ext.notes.discardDraftNote(t as vscode.CommentThread));
+  reg("stet.resolveAllNotes", () => ext.notes.resolveAllNotes());
   reg("stet.reopenNote", (a) => ext.notes.reopenNote(a));
   reg("stet.showNote", (a) => ext.notes.showNote(a));
   await ext.view.updateHighlightContext();

@@ -118,8 +118,9 @@ async function readJsonArg<T>(arg: string | undefined): Promise<T | undefined> {
   return JSON.parse(raw) as T;
 }
 
+/** The agent a command is for: `--agent`, checked (a typo listed "No items"), or the workspace's. */
 async function agentId(stet: Stet, opt: Opts, cwd: string): Promise<string> {
-  if (opt.agent) return opt.agent;
+  if (opt.agent) return (await agentOption(stet, opt))!;
   return (await stet.agentForCwd(cwd)).id;
 }
 
@@ -454,17 +455,17 @@ export const COMMANDS: Command[] = [
       if (sub === "notify") {
         const id = need(name, "agent name");
         const mode = args[2] as NotifyMode | undefined;
-        if (mode) await stet.setNotify(id, mode);
-        if (opt.on !== undefined)
-          await stet.setNotifyOn(
-            id,
-            opt.on === "all"
+        // Both checked, then saved together: `off --on typo` changes nothing.
+        const want =
+          opt.on === undefined
+            ? undefined
+            : opt.on === "all"
               ? [...NOTIFY_TRIGGERS]
               : (opt.on
                   .split(",")
                   .map((s) => s.trim())
-                  .filter(Boolean) as NotifyTrigger[]),
-          );
+                  .filter(Boolean) as NotifyTrigger[]);
+        if (mode || want) await stet.setNotifySettings(id, { ...(mode ? { mode } : {}), ...(want ? { on: want } : {}) });
         const a = (await stet.listAgents()).find((x) => x.id === id);
         if (!a) throw notFound(`Unknown agent '${id}'.`);
         const on = notifyTriggers(a);
@@ -624,7 +625,7 @@ export const COMMANDS: Command[] = [
       if (lost.length)
         shareHint.push(
           yellow(
-            `! Not found in your file any more (you edited there): ${lost.map((i) => i.id).join(", ")}. Accept with your own text (\`stet accept <id> --text …\`), reject, or ask for a revision.`,
+            `! Not found in your file any more (you edited there): ${lost.map((i) => i.id).join(", ")}. Reject ${lost.length > 1 ? "them" : "it"}, or ask the agent for a revision against your current text (\`stet revise <id> -m …\`).`,
           ),
         );
       lines.push(dim("Next: stet show <id> · stet accept <id> · stet reject <id> -m <why>"));
@@ -745,16 +746,30 @@ export const COMMANDS: Command[] = [
       const edited: Record<string, string> = {};
       const text = opt["text-file"] ? await readFile(opt["text-file"], "utf8") : opt.text;
       if (text !== undefined) {
-        if (args.length !== 1 || isGroupId(args[0]!)) throw new StetError("--text/--text-file needs exactly one item id.");
+        // One change, not a group or a round (maintainer review b5c54ee, 5).
+        if (args.length !== 1 || isGroupId(args[0]!) || isRoundId(args[0]!)) throw usageError("--text/--text-file needs exactly one change id (like 12.3).");
         edited[args[0]!] = text;
       }
-      const ids = args.filter((a) => !isGroupId(a) && !isRoundId(a));
-      for (const r of args.filter(isRoundId)) ids.push(...(await roundItems(stet, r)));
-      const results: AcceptResult[] = [];
-      const confirmEffects = !!opt.confirm;
-      for (const g of args.filter(isGroupId)) results.push(await stet.acceptGroup(g, { confirmEffects, ...(commit === undefined ? {} : { commit }) }));
-      if (ids.length)
-        results.push(await stet.accept(ids, { edited, overrideLinked: !!opt.force, confirmEffects, ...(commit === undefined ? {} : { commit }) }));
+      // The whole selection first, then one accept: a bad id further on leaves everything as it
+      // was, groups named before it included (maintainer review b5c54ee, 4).
+      const ids: string[] = [];
+      for (const a of args) {
+        if (isRoundId(a)) ids.push(...(await roundItems(stet, a)));
+        else if (!isGroupId(a)) ids.push(a);
+        else {
+          const { pending } = await stet.groupTarget(a);
+          if (!pending.length) throw new StetError(`${a.toUpperCase()} has no pending items.`);
+          ids.push(...pending);
+        }
+      }
+      const results: AcceptResult[] = [
+        await stet.accept([...new Set(ids.map((i) => i.toUpperCase()))], {
+          edited,
+          overrideLinked: !!opt.force,
+          confirmEffects: !!opt.confirm,
+          ...(commit === undefined ? {} : { commit }),
+        }),
+      ];
       return out(
         () =>
           results
@@ -1097,12 +1112,19 @@ export const COMMANDS: Command[] = [
           lines.push(`  group ${bold(g.id)} ${g.kind} "${g.title}"${g.source === "auto" ? dim(" (auto-detected)") : ""}: ${g.items.join(", ")}`);
           for (const [k, p] of (g.parts ?? []).entries()) lines.push(`    part ${bold(partId(g.id, k))} "${p.title}": ${p.items.join(", ")}`);
         }
-        if (r.ungrouped.length && r.items.length > 1) lines.push(dim(`  ungrouped: ${r.ungrouped.join(", ")} (use \`stet group\` if some belong together)`));
+        if (r.ungrouped.length && r.items.length > 1)
+          lines.push(
+            dim(`  ungrouped: ${r.ungrouped.join(", ")} (if some belong together: the stet_group tool groups them now, \`submit --groups\` next time)`),
+          );
         if (r.superseded.length) lines.push(`  superseded: ${r.superseded.join(", ")}`);
         if (r.withdrawn.length) lines.push(`  withdrawn (change removed): ${r.withdrawn.join(", ")}`);
         if (r.repeats.length) lines.push(red(`  auto-rejected as repeats of earlier rejections: ${r.repeats.join(", ")}`));
         for (const w of r.warnings) lines.push(yellow("! ") + w);
-        if (r.sync) lines.push(`Synced onto the latest document${r.sync.stale.length ? `; stale: ${r.sync.stale.map((s) => s.id).join(", ")}` : ""}.`);
+        if (r.sync) {
+          lines.push(`Synced onto the latest document${r.sync.stale.length ? `; stale: ${r.sync.stale.map((s) => s.id).join(", ")}` : ""}.`);
+          // The sync delivered them: shown here, or the agent never reads them (round 2, 7).
+          lines.push(...r.sync.notes.map((d) => describeNote(d, noteReply)));
+        }
         return lines.join("\n");
       }, r);
     },

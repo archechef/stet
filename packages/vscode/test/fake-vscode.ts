@@ -9,10 +9,59 @@ export const fake = {
   settings: new Map<string, unknown>(),
   statusMessages: [] as { text: string; ms: number | undefined }[],
   notifications: [] as string[],
+  /** Warnings and errors shown. */
+  warnings: [] as string[],
+  errors: [] as string[],
+  /** What the next quick picks answer (undefined: dismissed). */
+  quickPicks: [] as unknown[],
+  /** Context keys set with `setContext`. */
+  context: new Map<string, unknown>(),
+  /** `workspace.textDocuments`. */
+  documents: [] as unknown[],
   reset() {
     this.settings.clear();
     this.statusMessages.length = 0;
     this.notifications.length = 0;
+    this.warnings.length = 0;
+    this.errors.length = 0;
+    this.quickPicks.length = 0;
+    this.context.clear();
+    this.documents.length = 0;
+  },
+};
+
+export const StatusBarAlignment = { Left: 1, Right: 2 };
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
+export const CommentMode = { Editing: 0, Preview: 1 };
+export const CommentThreadCollapsibleState = { Collapsed: 0, Expanded: 1 };
+
+export class MarkdownString {
+  value = "";
+  appendText(t: string) {
+    this.value += t;
+    return this;
+  }
+}
+
+export class Range {
+  constructor(
+    readonly startLine: number,
+    readonly startCharacter: number,
+    readonly endLine: number,
+    readonly endCharacter: number,
+  ) {}
+  get start() {
+    return { line: this.startLine, character: this.startCharacter };
+  }
+  get end() {
+    return { line: this.endLine, character: this.endCharacter };
+  }
+}
+
+export const commands = {
+  async executeCommand(command: string, ...args: unknown[]) {
+    if (command === "setContext") fake.context.set(String(args[0]), args[1]);
+    return undefined;
   },
 };
 
@@ -28,6 +77,9 @@ export class Disposable {
 }
 
 export const workspace = {
+  get textDocuments() {
+    return fake.documents;
+  },
   getConfiguration(section?: string) {
     return {
       get<T>(key: string, fallback?: T): T | undefined {
@@ -46,6 +98,23 @@ export const window = {
   async showInformationMessage(text: string) {
     fake.notifications.push(text);
     return undefined;
+  },
+  async showWarningMessage(text: string) {
+    fake.warnings.push(text);
+    return undefined;
+  },
+  async showErrorMessage(text: string) {
+    fake.errors.push(text);
+    return undefined;
+  },
+  async showQuickPick() {
+    return fake.quickPicks.shift();
+  },
+  async withProgress<T>(_options: unknown, fn: () => Promise<T>) {
+    return fn();
+  },
+  createStatusBarItem() {
+    return { text: "", tooltip: "", command: "", accessibilityInformation: undefined, show() {}, hide() {}, dispose() {} };
   },
   createTextEditorDecorationType(options: unknown) {
     return { options, dispose() {} };

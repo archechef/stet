@@ -63,8 +63,9 @@ export class UndoStack {
    * press goes one further back. Says so when it was decided again since or committed.
    */
   async undoLast(): Promise<void> {
-    const d = this.decisions.pop();
-    void vscode.commands.executeCommand("setContext", "stet.canUndo", this.decisions.length > 0);
+    // Taken off the stack once undone, or known to be past undoing (decided again, committed):
+    // an undo that fails otherwise stays there for another try (maintainer review b5c54ee round 2, 6).
+    const d = this.decisions.at(-1);
     this.undoButton.hide();
     if (!d)
       return void vscode.window.showInformationMessage(
@@ -72,32 +73,38 @@ export class UndoStack {
       );
     const state: Record<Decision, string> = { accept: "accepted", rejection: "rejected", "revision request": "needs_revision" };
     const undone: string[] = [];
+    let settled = false;
     await this.ext.run(d.project, async () => {
-      const files = d.ids.flatMap((id) => {
-        const it = this.ext.model(d.project).item(id);
-        return it ? [it.file, ...(it.oldFile ? [it.oldFile] : [])] : [];
-      });
-      await this.ext.saveFiles(d.project, files);
       const todo: string[] = [];
       for (const id of d.ids) {
         const it = await d.project.stet.getItem(id);
         // Decided again since.
         if (!it || it.status !== state[d.what]) continue;
-        if (it.resolution?.committed) throw new Error(`The accept of ${it.id} is committed already, so Stet can't take it back.`);
+        if (it.resolution?.committed) {
+          settled = true;
+          throw new Error(`The accept of ${it.id} is committed already, so Stet can't take it back.`);
+        }
         todo.push(id);
       }
-      if (!todo.length) return;
-      // All at once, with progress when it takes a moment: one by one, 400 changes took 16 s
-      // without a word.
-      const r = await vscode.window.withProgress(
-        {
-          location: todo.length > 20 ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window,
-          title: `Stet: undoing the ${d.what} of ${plural(todo.length, "change")}…`,
-        },
-        () => d.project.stet.undoMany(todo, { decisions: d.decisions }),
-      );
-      undone.push(...r.reopened.map((i) => i.id));
+      if (todo.length) {
+        // Everything the undo writes, the rest of a linked change included.
+        await this.ext.saveFiles(d.project, await d.project.stet.undoFiles(todo));
+        // All at once, with progress when it takes a moment: one by one, 400 changes took 16 s
+        // without a word.
+        const r = await vscode.window.withProgress(
+          {
+            location: todo.length > 20 ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window,
+            title: `Stet: undoing the ${d.what} of ${plural(todo.length, "change")}…`,
+          },
+          () => d.project.stet.undoMany(todo, { decisions: d.decisions }),
+        );
+        undone.push(...r.reopened.map((i) => i.id));
+      }
+      settled = true;
     });
+    if (settled) this.decisions = this.decisions.filter((x) => x !== d);
+    void vscode.commands.executeCommand("setContext", "stet.canUndo", this.decisions.length > 0);
+    if (!settled) return; // it said why; the same decision is next again
     if (undone.length) announce(`$(discard) Undid the ${d.what} of ${[...new Set(undone)].join(", ")}${this.ext.replies.inWhich(d.project)}`, 5000);
     else announce(`$(info) The ${d.what} of ${d.ids.join(", ")} was already undone or decided again`, 5000);
   }
@@ -107,8 +114,12 @@ export class UndoStack {
     const t = await this.ext.targetItem(arg);
     if (!t) return;
     const { project: p, item } = t;
-    if (item.status === "accepted") await this.ext.saveFiles(p, [item.file, ...(item.oldFile ? [item.oldFile] : [])]);
-    const r = await this.ext.run(p, () => p.stet.undo(item.id));
+    const r = await this.ext.run(p, async () => {
+      // Everything the undo writes: core undoes the rest of a linked change too (maintainer
+      // review b5c54ee round 2, 5).
+      await this.ext.saveFiles(p, await p.stet.undoFiles([item.id]));
+      return p.stet.undo(item.id);
+    });
     if (r) {
       const what = item.status === "accepted" ? "accept" : item.status === "needs_revision" ? "revision request" : "rejection";
       announce(

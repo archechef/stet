@@ -28,7 +28,7 @@ import {
 } from "./model.js";
 import type { DeliveredNote } from "./notes.js";
 import { pathExists, samePath } from "./paths.js";
-import { inspect, prepare, readInside, replaceFile, type Target, UnsafePathError } from "./safefs.js";
+import { fileMode, inspect, prepare, readInside, replaceFile, type Target, UnsafePathError } from "./safefs.js";
 import { Agents } from "./service/agents.js";
 import { ReviewBase } from "./service/base.js";
 import { now } from "./service/common.js";
@@ -117,7 +117,7 @@ interface AcceptJournal {
    * hashes before and after Stet's write (null = absent). Undo restores a file only while it still
    * holds exactly what Stet wrote, so later edits by the user are never overwritten.
    */
-  files: { path: string; original: string | null; before: string | null; after: string | null }[];
+  files: { path: string; original: string | null; before: string | null; after: string | null; mode?: number }[];
 }
 /** Text changes accepted from the same base as `item` in its file, from `all` items (see `anchorNear`). */
 function neighboursIn(all: readonly Item[], item: Item): Neighbour[] {
@@ -380,7 +380,8 @@ export class Stet {
     for (const line of buildIgnores(paths, [{ ...profile, defaultFiles: patterns }])) {
       if (/[\r\n]/.test(line)) continue;
       // Already ignored: check-ignore names it.
-      if (!(await this.repo.tryRun(["check-ignore", "--no-index", "--", line.replace(/^\//, "")]))) out.push(line);
+      // A profile's pattern (`_out/`), not a file name: read as git reads one.
+      if (!(await this.repo.tryRun(["check-ignore", "--no-index", "--", line.replace(/^\//, "")], { literal: false }))) out.push(line);
     }
     return out;
   }
@@ -596,7 +597,14 @@ export class Stet {
     for (const [p, t] of targets) {
       const orig = t.exists ? await readFile(t.path) : null;
       const d = data.get(p) ?? null;
-      journal.files.push({ path: p, original: orig?.toString("base64") ?? null, before: hashOf(orig), after: hashOf(d === null ? null : Buffer.from(d)) });
+      const mode = t.exists ? await fileMode(t.path) : undefined; // to put a deleted file back as it was
+      journal.files.push({
+        path: p,
+        original: orig?.toString("base64") ?? null,
+        before: hashOf(orig),
+        after: hashOf(d === null ? null : Buffer.from(d)),
+        ...(mode === undefined ? {} : { mode }),
+      });
     }
     await writeJsonAtomic(this.journalPath, journal);
 
@@ -640,7 +648,7 @@ export class Stet {
         }
         const abs = join(this.mainPath, f.path);
         if (f.original === null) await rm(abs, { force: true });
-        else await replaceFile(abs, Buffer.from(f.original, "base64"));
+        else await replaceFile(abs, Buffer.from(f.original, "base64"), f.mode);
       } catch {
         kept.push(f.path); // keep restoring the others
       }
@@ -797,10 +805,11 @@ export class Stet {
     return this.anchorItem(item, text);
   }
 
+  /** The items of `ids`, each once (`1.1 1.1`, or a round and one of its items, name it twice). */
   async requireItems(ids: string[]): Promise<Item[]> {
     const out: Item[] = [];
-    for (const id of ids) {
-      const it = await this.store.getItem(id.toUpperCase());
+    for (const id of new Set(ids.map((i) => i.trim().toUpperCase()))) {
+      const it = await this.store.getItem(id);
       if (!it) throw notFound(`Unknown item '${id}'.`);
       out.push(it);
     }
@@ -999,6 +1008,11 @@ export class Stet {
     return this.decisionOps.undoMany(...a);
   }
 
+  /** {@link Decisions.undoFiles} */
+  undoFiles(...a: Parameters<Decisions["undoFiles"]>): ReturnType<Decisions["undoFiles"]> {
+    return this.decisionOps.undoFiles(...a);
+  }
+
   /** {@link Previews.previewSetupActions} */
   previewSetupActions(...a: Parameters<Previews["previewSetupActions"]>): ReturnType<Previews["previewSetupActions"]> {
     return this.previewOps.previewSetupActions(...a);
@@ -1057,6 +1071,11 @@ export class Stet {
   /** {@link Agents.setNotify} */
   setNotify(...a: Parameters<Agents["setNotify"]>): ReturnType<Agents["setNotify"]> {
     return this.agentOps.setNotify(...a);
+  }
+
+  /** {@link Agents.setNotifySettings} */
+  setNotifySettings(...a: Parameters<Agents["setNotifySettings"]>): ReturnType<Agents["setNotifySettings"]> {
+    return this.agentOps.setNotifySettings(...a);
   }
 
   /** {@link Decisions.requestRevision} */

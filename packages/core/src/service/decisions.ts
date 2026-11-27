@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { captureContext } from "../anchor.js";
 import { type AcceptFailure, applyItems, conflicts, type FileView, locate } from "../apply.js";
 import { itemEffect } from "../effects.js";
-import { notFound, StetError } from "../errors.js";
+import { notFound, StetError, usageError } from "../errors.js";
 import {
   type Accepted,
   canUndo,
@@ -302,7 +302,12 @@ export class Decisions {
     }
     // The reviewer's drafts (from a file's review document), unless this accept gives other text.
     const overrides = new Map(items.filter((i) => i.draft !== undefined).map((i) => [i.id, i.draft!]));
-    for (const [k, v] of Object.entries(opts.edited ?? {})) overrides.set(k.toUpperCase(), toLf(v));
+    for (const [k, v] of Object.entries(opts.edited ?? {})) {
+      // Wording is for one change: keyed by a round or group, it would be dropped silently.
+      if (!items.some((i) => i.id === k.trim().toUpperCase()))
+        throw usageError(`Your own wording is for one change: '${k}' is not one of the changes accepted.`);
+      overrides.set(k.trim().toUpperCase(), toLf(v));
+    }
     const res = await applyItems(items, view, { refText: this.stet.refText, overrides, neighbours: this.stet.neighbours });
     return { cfg, items, warnings, missing, overrides, res };
   }
@@ -369,7 +374,11 @@ export class Decisions {
       }
 
       // Other live items overlapping what we accept become stale.
+      // `staleBy`: every accepted item it overlaps, so undoing one of them reopens it only once
+      // none is left (maintainer review b5c54ee round 2, 3). A rename or other whole-file change
+      // overlaps everything in its old file too (round 2, 4).
       const stale: Item[] = [];
+      const staleBy = new Map<string, string[]>();
       const acceptedIds = new Set(items.map((i) => i.id));
       const others = (await this.stet.store.items()).filter((i) => isLive(i.status) && !acceptedIds.has(i.id) && files.has(i.file));
       const spans = new Map(
@@ -377,8 +386,15 @@ export class Decisions {
       );
       for (const o of others) {
         const span = spans.get(o.id);
-        const hit = res.applied.find((a) => a.item.file === o.file && (o.kind !== "modify" || a.item.kind !== "modify" || (span && conflicts(span, a.span))));
-        if (hit) stale.push(o);
+        const hits = res.applied.filter(
+          (a) =>
+            (a.item.file === o.file || a.item.oldFile === o.file) &&
+            (o.kind !== "modify" || a.item.kind !== "modify" || a.item.file !== o.file || (span && conflicts(span, a.span))),
+        );
+        if (hits.length) {
+          stale.push(o);
+          staleBy.set(o.id, hits.map((a) => a.item.id).sort(compareItemIds));
+        }
       }
 
       const appliedText = (a: (typeof res.applied)[number]) => (a.item.kind === "binary" || a.item.kind === "delete-file" ? a.item.newText : a.text);
@@ -409,8 +425,8 @@ export class Decisions {
       }
       await rm(this.stet.journalPath, { force: true });
       for (const s of stale) {
-        const by = res.applied.find((a) => a.item.file === s.file)!.item.id;
-        await this.stet.submitOps.markStale(s, `overlaps accepted ${by}`, { staleBy: by });
+        const by = staleBy.get(s.id)!;
+        await this.stet.submitOps.markStale(s, `overlaps accepted ${by.join(", ")}`, { staleBy: by.join(",") });
       }
 
       let committed: string | null = null;
@@ -420,7 +436,12 @@ export class Decisions {
           committed = await this.commitAccepted(
             res.applied.map((a) => a.item).filter(isAccepted), // all of them, accepted just now
             [...res.changes.keys()],
-          );
+          ).catch((e: unknown) => {
+            // Accepted, in the working copy, just not committed: Finish review can retry.
+            if (!(e instanceof StetError)) throw e;
+            warnings.push(e.message);
+            return null;
+          });
       }
       await this.stet.groupOps.updateGroups([...items, ...stale]);
       if (!missing.length) warnings.push(...(await this.partlyDecided(items)));
@@ -463,10 +484,27 @@ export class Decisions {
     const body = yourEdits.length
       ? msg.body.replace(/\n\nStet-Applied:/, `\n\nAlso the reviewer's own edits in ${yourEdits.join(", ")}.\n\nStet-Applied:`)
       : msg.body;
-    await this.stet.repo.run(["add", "-A", "--", ...paths]);
-    const r = await this.stet.repo.tryRun(["commit", "-q", "--only", "-m", `${msg.subject}\n\n${body}`, "--", ...paths]);
-    if (r === null) return null;
-    const head = (await this.stet.repo.revParse("HEAD"))!;
+    const repo = this.stet.repo;
+    // The index entries of `paths` before staging them, put back when nothing is committed: a
+    // refused commit (a hook, a signing failure) leaves the index as the reviewer had it.
+    const before = (await repo.run(["ls-files", "-s", "-z", "--", ...paths])).split("\0").filter(Boolean);
+    const restoreIndex = async () => {
+      const zero = "0".repeat((await repo.revParse("HEAD"))?.length ?? 40); // sha1 or sha256
+      const lines = [...paths.map((p) => `0 ${zero}\t${p}`), ...before];
+      await repo.run(["update-index", "-z", "--index-info"], { input: lines.join("\0") + "\0" });
+    };
+    await repo.run(["add", "-A", "--", ...paths]);
+    if ((await repo.runRaw(["diff", "--cached", "--quiet", "HEAD", "--", ...paths])).code === 0) {
+      await restoreIndex();
+      return null; // nothing to commit: the files are as in HEAD
+    }
+    const r = await repo.runRaw(["commit", "-q", "--only", "-m", `${msg.subject}\n\n${body}`, "--", ...paths]);
+    if (r.code !== 0) {
+      await restoreIndex();
+      const why = (r.stderr.trim() || r.stdout.toString("utf8").trim()).split("\n").slice(-5).join("\n");
+      throw new StetError(`Git refused the commit, so nothing was committed${why ? `:\n${why}` : "."}`);
+    }
+    const head = (await repo.revParse("HEAD"))!;
     for (const it of items) {
       it.resolution.committed = head;
       await this.stet.store.putItem(it);
@@ -587,6 +625,20 @@ export class Decisions {
     });
   }
 
+  /**
+   * The files undoing `ids` writes: those of each accepted change among them and of the rest of
+   * its unit (`decidedWith`), which is undone with it. An editor saves its buffers of them first
+   * (maintainer review b5c54ee round 2, 5). Reads only.
+   */
+  async undoFiles(ids: string[]): Promise<string[]> {
+    const files = new Set<string>();
+    for (const it of await this.stet.requireItems(ids)) {
+      if (it.status !== "accepted") continue;
+      for (const u of await this.decidedWith(it)) for (const f of [u.file, ...(u.oldFile ? [u.oldFile] : [])]) files.add(f);
+    }
+    return [...files];
+  }
+
   /** Take accepted changes (whole units, see `decidedWith`) out of the working copy. */
   private async undoAccepted(unit: Accepted[]): Promise<UndoResult> {
     this.stet.store.assertLocked("undoing an accept");
@@ -655,14 +707,18 @@ export class Decisions {
     for (const it of unit) await this.reopen(it, "accept undone", "accepted");
     await rm(this.stet.journalPath, { force: true });
 
-    // Items the accept made stale are pending again.
+    // Items the accept made stale are pending again, unless another accepted item they
+    // overlapped still stands.
     const ids = new Set(unit.map((i) => i.id));
+    const all = await this.stet.store.items();
+    const status = new Map(all.map((i) => [i.id, i.status]));
     const restored: Item[] = [];
-    for (const it of await this.stet.store.items()) {
+    for (const it of all) {
       const last = it.history[it.history.length - 1];
-      const by = last?.staleBy;
-      if (it.status !== "stale" || !by || !ids.has(by)) continue;
-      await this.reopen(it, `the accept of ${by} was undone`, "stale");
+      const by = last?.staleBy?.split(",") ?? [];
+      if (it.status !== "stale" || !by.some((b) => ids.has(b))) continue;
+      if (by.some((b) => !ids.has(b) && status.get(b) === "accepted")) continue;
+      await this.reopen(it, `the accept of ${by.filter((b) => ids.has(b)).join(", ")} was undone`, "stale");
       restored.push(it);
     }
     await this.stet.groupOps.updateGroups([...unit, ...restored]);

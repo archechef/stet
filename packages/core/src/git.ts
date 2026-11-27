@@ -23,6 +23,8 @@ export interface RunOptions {
   allowFail?: boolean;
   /** Extra `-c key=value` settings for this call. */
   config?: string[];
+  /** `Repo` calls: false reads pathspecs as git does by default (patterns), not as file names. */
+  literal?: boolean;
 }
 
 export interface RunResult {
@@ -138,6 +140,8 @@ export async function gitIdentity(cwd: string): Promise<string | null> {
   return author.replace(/\s+\d+\s+[+-]\d{4}$/, "");
 }
 
+const lit = (args: string[], opts: Partial<RunOptions>) => (opts.literal === false ? args : ["--literal-pathspecs", ...args]);
+
 /** A repository location: commands run in `cwd` (any worktree of the repo). */
 export class Repo {
   /** `config`: extra settings for every git call in this repo (see `untrustedWorktreeConfig`). */
@@ -146,11 +150,19 @@ export class Repo {
     readonly config: string[] = [],
   ) {}
 
+  /**
+   * Paths Stet passes are file names, never patterns: `draft[1].tex` must not also match
+   * `draft1.tex` (maintainer review b5c54ee, 1). So every call reads pathspecs literally.
+   */
   run(args: string[], opts: Partial<RunOptions> = {}) {
-    return git(args, { cwd: this.cwd, config: this.config, ...opts });
+    return git(lit(args, opts), { cwd: this.cwd, config: this.config, ...opts });
   }
   tryRun(args: string[], opts: Partial<RunOptions> = {}) {
-    return tryGit(args, { cwd: this.cwd, config: this.config, ...opts });
+    return tryGit(lit(args, opts), { cwd: this.cwd, config: this.config, ...opts });
+  }
+  /** `run` that resolves with git's exit code and output instead of throwing. */
+  runRaw(args: string[], opts: Partial<RunOptions> = {}) {
+    return gitRaw(lit(args, opts), { cwd: this.cwd, config: this.config, ...opts, allowFail: true });
   }
 
   revParse(rev: string) {

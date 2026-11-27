@@ -508,6 +508,20 @@ exports.run = async function run() {
               (drafted.draft || "").endsWith("Reworded by me."),
             JSON.stringify({ editLenses, status: drafted.status, draft: (drafted.draft || "").slice(-30) }),
           );
+          // Edit & accept again while its tab has unsaved wording: the tab as it is (maintainer
+          // review b5c54ee round 2, 2).
+          if (editDoc) {
+            const e = new vscode.WorkspaceEdit();
+            e.insert(editDoc.uri, editDoc.positionAt(editDoc.getText().length), " Unsaved mine.");
+            await vscode.workspace.applyEdit(e);
+            await vscode.commands.executeCommand("stet.edit", { path: fx.repo, id: wrapId });
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          check(
+            "Edit & accept again keeps the unsaved wording in its tab",
+            !!editDoc && editDoc.isDirty && editDoc.getText().endsWith("Reworded by me. Unsaved mine."),
+            editDoc ? JSON.stringify({ dirty: editDoc.isDirty, end: editDoc.getText().slice(-40) }) : "no edit editor",
+          );
           if (editDoc) await vscode.commands.executeCommand("stet.editReset", editDoc.uri.toString());
           check("Agent's wording drops yours", itemOf(wrapId).draft === undefined, JSON.stringify(itemOf(wrapId).draft));
           await vscode.commands.executeCommand("workbench.action.closeActiveEditor");

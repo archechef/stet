@@ -16,22 +16,33 @@ function vscodeExe() {
   const which = process.platform === "win32" ? "where.exe" : "which";
   const cli = execFileSync(which, ["code"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
   if (process.platform === "win32") return resolve(dirname(cli), "..", "Code.exe");
-  if (process.platform === "darwin") return resolve(dirname(cli), "../../../MacOS/Electron");
+  // …/Contents/Resources/app/bin/code, usually reached through a link such as /usr/local/bin/code.
+  if (process.platform === "darwin") return resolve(dirname(realpathSync(cli)), "../../../MacOS/Electron");
   // The `code` script can hand off to a VS Code that's already open and return at once; the
   // binary next to it (…/bin/code → …/code) runs the test itself.
   const bin = resolve(dirname(realpathSync(cli)), "..", "code");
   return existsSync(bin) ? bin : cli;
 }
 
-const only = process.env.STET_IT_ONLY?.split(",");
+const RUNTIMES = ["auto", "vscode"];
+const KINDS = ["proofs", "latex-profile", "markdown", "typst"];
+const only = process.env.STET_IT_ONLY?.split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+// A typo ran nothing and passed.
+const unknown = (only ?? []).filter((o) => ![...RUNTIMES, ...KINDS].includes(o));
+if (only && (unknown.length || !only.length)) {
+  console.error(`STET_IT_ONLY: unknown ${unknown.length ? unknown.map((u) => `'${u}'`).join(", ") : "(empty)"}; use ${[...RUNTIMES, ...KINDS].join(", ")}.`);
+  process.exit(2);
+}
 let failedRuns = 0;
-for (const runtime of ["auto", "vscode"]) {
+for (const runtime of RUNTIMES) {
   if (only && !only.includes(runtime)) continue;
   console.log(`\n— stet.runtime = ${runtime}`);
   failedRuns += runOnce(runtime) ? 0 : 1;
 }
 // Projects in the language of an imported profile, and a Markdown project (custom.cjs).
-for (const kind of ["proofs", "latex-profile", "markdown", "typst"]) {
+for (const kind of KINDS) {
   if (only && !only.includes(kind)) continue;
   console.log(`\n— ${kind === "markdown" ? "Markdown project" : kind === "typst" ? "Typst project" : `imported profile: ${kind}`}`);
   failedRuns += runOnce("auto", kind, "custom.cjs") ? 0 : 1;

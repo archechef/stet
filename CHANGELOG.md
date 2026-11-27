@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+New:
+- **Resolve all notes** in the Review panel's title bar (✓✓, while notes are open) resolves every open note after asking.
+
+Fixes, from two maintainer reviews:
+- **Finishing a review commits only the files it names.** Git read file names as patterns, so committing `draft[1].tex` took `draft1.tex` along. Stet now has git read every path literally.
+- **Accepting keeps a file's permissions.** A replaced file got the default ones, so a private file could become readable by others and a script lost its executable bit; accept, undo and recovery after a crash now keep them.
+- **`stet accept 1.1 1.1` applies the change once,** as does a round given with one of its changes.
+- **`stet accept G1 99.99` checks every id before applying any:** it used to accept G1 and then fail on 99.99. Groups, rounds and changes are now one accept.
+- **Your own wording needs one change:** `stet accept C1 --text …` used to accept the agent's text and drop yours; now it is refused.
+- **A commit git refuses is reported** (a hook, a signing failure), with git's message, and leaves the index as it was, where Stet said everything was committed. An accept with `--commit` keeps the accept and says why it isn't committed.
+- **VS Code stops when a file can't be saved,** naming it, where Accept, Undo, *Finish review* and *Share my edits* went ahead on the old file.
+- **A commit of other hunks of a file** (`git add -p`, a hunk staged earlier) no longer counts as committing an accepted change in it: it stays not committed, undoable and in what agents see, until a commit has it.
+- **Edit & accept on a change whose tab has unsaved wording shows that tab,** where it replaced your wording with the agent's.
+- **Undoing one accepted change brings back a stale change only when nothing it overlapped is still accepted:** a change made stale by two accepts used to come back when either was undone. Accepting a rename makes changes in the old file stale too, and undoing it brings them back.
+- **Undo in VS Code saves every file it writes,** those of the rest of a linked change too, and **a failed Undo stays available** for another try.
+- **`stet submit` shows the notes its sync delivers,** which the agent otherwise never saw.
+- **`stet agent notify … off --on typo` changes nothing:** both settings are checked, then saved together.
+- **A note whose agent you didn't pick stays in its thread** with *Send note* and *Discard note*, where VS Code discarded it.
+- **Clearer hints:** `stet review` suggests rejecting or a revision for a change it can't find, not `accept --text` (which needs to find it too); `stet submit` points agents to the `stet_group` tool and `submit --groups`, not the reviewer's `stet group`.
+- **`stet list --agent` refuses a name that doesn't exist,** where it said "No items."
+
+For maintainers:
+- **The release script's `set` is all or nothing:** a failed npm step puts every file back, and `check` reads the lock file's versions too.
+- **The release workflow publishes to GitHub, the Marketplace and Open VSX in separate jobs** from one tested build, so one failing holds back none of the others and can be re-run alone.
+- **The integration test** refuses an unknown `STET_IT_ONLY` value, and finds VS Code on macOS through a linked `code`.
+
 ## 0.20.1 — 2026-11-26
 
 Fixes:

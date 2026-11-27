@@ -161,8 +161,9 @@ export interface ThreadEntry {
 
 /**
  * One status change of an item. `decision`: the reviewer's accept or reject this came from, shared
- * by everything it decided (undone together). `staleBy`: the accepted item whose accept made this
- * one stale, so undoing that accept makes it pending again.
+ * by everything it decided (undone together). `staleBy`: the accepted items whose accept made this
+ * one stale (ids, comma-separated), so undoing them makes it pending again once none of them is
+ * accepted any more.
  */
 export interface HistoryEntry {
   at: string;

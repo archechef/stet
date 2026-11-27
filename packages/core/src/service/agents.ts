@@ -289,17 +289,7 @@ export class Agents {
 
   /** Choose which kinds of news wake an agent (see `NotifyTrigger`). Returns false if unchanged. */
   async setNotifyOn(agentId: string, triggers: NotifyTrigger[]): Promise<boolean> {
-    const bad = triggers.filter((t) => !NOTIFY_TRIGGERS.includes(t));
-    if (bad.length) throw new StetError(`Unknown kind of news: ${bad.join(", ")} (use ${NOTIFY_TRIGGERS.join(", ")}).`);
-    return this.stet.store.withLock(async () => {
-      const agent = await this.requireAgent(agentId);
-      const next = NOTIFY_TRIGGERS.filter((t) => triggers.includes(t));
-      if (next.join() === notifyTriggers(agent).join()) return false;
-      if (next.length === NOTIFY_TRIGGERS.length) delete agent.notifyOn;
-      else agent.notifyOn = next;
-      await this.stet.store.putAgent(agent);
-      return true;
-    });
+    return this.setNotifySettings(agentId, { on: triggers });
   }
 
   /** *Notify now*: wake an agent waiting with `stet watch`, whatever its notification settings. */
@@ -312,13 +302,35 @@ export class Agents {
 
   /** Set how an agent hears about the reviewer's activity (see `NotifyMode`). Returns false if unchanged. */
   async setNotify(agentId: string, mode: NotifyMode): Promise<boolean> {
-    if (!NOTIFY_MODES.includes(mode)) throw new StetError(`Unknown notification mode '${mode}' (use ${NOTIFY_MODES.join(", ")}).`);
+    return this.setNotifySettings(agentId, { mode });
+  }
+
+  /**
+   * Set an agent's notification mode and what wakes it (`on`), both checked first and saved in
+   * one write: a typo in one leaves both as they were (maintainer review b5c54ee round 2, 8).
+   * Returns false if nothing changed.
+   */
+  async setNotifySettings(agentId: string, s: { mode?: NotifyMode; on?: NotifyTrigger[] }): Promise<boolean> {
+    if (s.mode !== undefined && !NOTIFY_MODES.includes(s.mode)) throw new StetError(`Unknown notification mode '${s.mode}' (use ${NOTIFY_MODES.join(", ")}).`);
+    const bad = (s.on ?? []).filter((t) => !NOTIFY_TRIGGERS.includes(t));
+    if (bad.length) throw new StetError(`Unknown kind of news: ${bad.join(", ")} (use ${NOTIFY_TRIGGERS.join(", ")}).`);
     return this.stet.store.withLock(async () => {
       const agent = await this.requireAgent(agentId);
-      if (notifyMode(agent) === mode) return false;
-      agent.notify = mode;
-      await this.stet.store.putAgent(agent);
-      return true;
+      let changed = false;
+      if (s.mode !== undefined && notifyMode(agent) !== s.mode) {
+        agent.notify = s.mode;
+        changed = true;
+      }
+      if (s.on !== undefined) {
+        const next = NOTIFY_TRIGGERS.filter((t) => s.on!.includes(t));
+        if (next.join() !== notifyTriggers(agent).join()) {
+          if (next.length === NOTIFY_TRIGGERS.length) delete agent.notifyOn;
+          else agent.notifyOn = next;
+          changed = true;
+        }
+      }
+      if (changed) await this.stet.store.putAgent(agent);
+      return changed;
     });
   }
 }
