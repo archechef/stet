@@ -196,13 +196,16 @@ export async function containerRuntime(opts: { podman?: string | null }, program
         trusted,
     };
   }
-  // Rootless Podman on Linux with systemd: the controllers it may use are those of the user's
-  // own cgroup, and `podman version` says it runs. `podman info` says both too, but takes over a
-  // second, on every command line call.
+  // Rootless Podman on Linux with systemd, running containers here: the controllers it may use are
+  // those of the user's own cgroup, and `podman version` says it runs. `podman info` says both
+  // too, but takes over a second, on every command line call. With a remote service (a
+  // connection, CONTAINER_HOST) `podman version` also names the server, and this machine's
+  // cgroup says nothing about it: then `podman info`.
   const own = await ownCgroupControllers();
   if (own !== null) {
-    const v = await runProgram(podman, ["version", "--format", "{{.Client.Version}}"], { timeout: 30_000 });
-    if (v.code === 0) return { podman, memoryLimit: /\bmemory\b/.test(own) };
+    const v = await runProgram(podman, ["version", "--format", "json"], { timeout: 30_000 });
+    const local = v.code === 0 && localEngine(v.stdout);
+    if (local) return { podman, memoryLimit: /\bmemory\b/.test(own) };
   }
   // Podman answers only while its service runs: on macOS, its Linux machine.
   const info = await runProgram(podman, ["info", "--format", "{{.Host.CgroupControllers}}"], { timeout: 30_000 });
@@ -218,6 +221,16 @@ export async function containerRuntime(opts: { podman?: string | null }, program
     };
   }
   return { podman, memoryLimit: /\bmemory\b/.test(info.stdout) };
+}
+
+/** Whether `podman version --format json` describes Podman running containers itself (no server). */
+export function localEngine(json: string): boolean {
+  try {
+    const v = JSON.parse(json) as Record<string, unknown>;
+    return !!v && typeof v === "object" && !!v.Client && !v.Server;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -354,7 +367,7 @@ export function openIsolated(env: PreviewEnv, cfg: PreviewConfig, typesetter: Ty
   const answer = () => {
     const nl = buf.indexOf(10);
     if (nl < 0) return null;
-    const m = /^@@STET@@ (-?\d+) (\d+) (\d+)$/.exec(buf.subarray(0, nl).toString("utf8").trim());
+    const m = /^@@STET@@\s+(-?\d+)\s+(\d+)\s+(\d+)$/.exec(buf.subarray(0, nl).toString("utf8").trim());
     if (!m) {
       stop();
       return null;

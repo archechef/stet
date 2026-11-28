@@ -377,6 +377,8 @@ export class PreviewBuilder {
     // This version's PDF, for the page view and its other pages (the compiled document may be
     // pruned), and the page view's marks: its images are rendered when a viewer asks (addPages).
     await cp(docPdf, join(itemDir, "after.pdf"), { mode: constants.COPYFILE_FICLONE });
+    // Never the marks of an earlier build of this folder.
+    await rm(join(itemDir, "pages.json"), { force: true });
     const draft = await this.pageDraft(itemDir, afterAt, base, beforeAt).catch(() => null);
     if (draft) await writeFile(join(itemDir, "pages.json"), JSON.stringify(draft));
     await utimes(baseDir, new Date(), new Date()).catch(() => undefined);
@@ -418,21 +420,26 @@ export class PreviewBuilder {
       ...(req.files ?? []).map((f) => ({ file: f.file, text: f.text === null ? null : fromLf(f.text, f.eol) })),
     ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
     const id = sha256(JSON.stringify(written.map((w) => [w.file, w.text]))).slice(0, 24);
+    // The tree in `src/`, what came of it in `build.json` beside it: out of reach of the
+    // programs that run in the tree later (finding a change on the page), as for the base.
     const dir = join(baseDir, "docs", id);
+    const tree = join(dir, "src");
     return this.once(dir, async () => {
       const prior = await readFile(join(dir, "build.json"), "utf8").then(
         (t) => JSON.parse(t) as { pdf: string | null; log: string },
         () => null,
       );
-      if (prior && (prior.pdf === null || safeRel(prior.pdf))) {
+      if (prior && (prior.pdf === null || safeRel(prior.pdf)) && existsSync(tree)) {
         await utimes(dir, new Date(), new Date()).catch(() => undefined);
-        return { dir, ...prior };
+        return { dir: tree, pdf: prior.pdf, log: String(prior.log ?? "") };
       }
       await mkdir(join(baseDir, "docs"), { recursive: true });
       await this.pruneDocs(join(baseDir, "docs"));
-      const work = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
+      const tmp = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
+      const work = join(tmp, "src");
       try {
         // Copy-on-write where the filesystem can (btrfs, XFS, APFS): figures aren't duplicated.
+        await mkdir(tmp, { recursive: true });
         await cp(join(base.dir, "src"), work, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
         // The base's PDF must not pass for this build's if this one produces none.
         for (const out of this.ts.outputs(base.root!)) await rm(join(work, out), { force: true });
@@ -442,12 +449,14 @@ export class PreviewBuilder {
         }
         const built = await this.ts.compile(this.run, work, base.root!, this.cfg);
         const info = { pdf: built.pdf ? pdfIn(work, built.pdf) : null, log: built.log };
-        await writeFile(join(work, "build.json"), JSON.stringify(info));
-        // Another process may have been first, with the same document: either is it.
-        await rename(work, dir).catch(() => undefined);
-        return { dir, ...info };
+        await writeFile(join(tmp, "build.json"), JSON.stringify(info));
+        // A folder of an older layout is built again; another process may have been first, with
+        // the same document: either is it.
+        if (!existsSync(tree)) await rm(dir, { recursive: true, force: true });
+        await rename(tmp, dir).catch(() => undefined);
+        return { dir: existsSync(tree) ? tree : work, ...info };
       } finally {
-        await rm(work, { recursive: true, force: true });
+        if (existsSync(tree)) await rm(tmp, { recursive: true, force: true });
       }
     });
   }
@@ -457,7 +466,7 @@ export class PreviewBuilder {
     const dirs = (await readdir(docs, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory() && /^[0-9a-f]+$/.test(d.name));
     const stamped = await Promise.all(dirs.map(async (d) => ({ p: join(docs, d.name), t: (await stat(join(docs, d.name))).mtimeMs })));
     stamped.sort((a, b) => b.t - a.t);
-    for (const d of stamped.filter((x) => !this.inUse.has(x.p)).slice(KEEP_DOCS - 1)) await rm(d.p, { recursive: true, force: true });
+    for (const d of stamped.filter((x) => !this.inUse.has(join(x.p, "src"))).slice(KEEP_DOCS - 1)) await rm(d.p, { recursive: true, force: true });
   }
 
   /**

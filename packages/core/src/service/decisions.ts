@@ -483,6 +483,8 @@ export class Decisions {
       ? msg.body.replace(/\n\nStet-Applied:/, `\n\nAlso the reviewer's own edits in ${yourEdits.join(", ")}.\n\nStet-Applied:`)
       : msg.body;
     const repo = this.stet.repo;
+    // No paths would mean every path to git (`add -A --` stages the whole working copy).
+    if (!paths.length) return null;
     // The index entries of `paths` before staging them, put back when nothing is committed: a
     // refused commit (a hook, a signing failure) leaves the index as the reviewer had it.
     const before = (await repo.run(["ls-files", "-s", "-z", "--", ...paths])).split("\0").filter(Boolean);

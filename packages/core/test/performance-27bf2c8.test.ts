@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import { LATEX } from "../src/lang/index.js";
 import { PreviewBuilder, type PreviewRequest } from "../src/preview/builder.js";
-import { openIsolated } from "../src/preview/env.js";
+import { localEngine, openIsolated } from "../src/preview/env.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
 const posix = process.platform !== "win32";
@@ -168,6 +168,13 @@ describe("previews: one compile per document, whole pages when asked for (5–7)
     expect(compiles[1]).toContain("task");
     expect(compiles[1]).toContain("stands");
     if (first.status === "ready" && second.status === "ready") expect(first.after.file).not.toBe(second.after.file);
+    // What came of the build is kept beside its tree, out of reach of what runs in the tree later.
+    const { readdirSync } = await import("node:fs");
+    const docs = join(stet.store.root, "previews", `${base}-ab`, "docs");
+    const [doc] = readdirSync(docs);
+    expect(existsSync(join(docs, doc!, "build.json"))).toBe(true);
+    expect(existsSync(join(docs, doc!, "src", "build.json"))).toBe(false);
+    expect(existsSync(join(docs, doc!, "src", "main.tex"))).toBe(true);
   });
 
   it.skipIf(!posix)("returns the region without whole pages, and renders them from the same build when asked (5, 6)", async () => {
@@ -282,4 +289,13 @@ cd "$work" && exec "$@"
     },
     15_000,
   );
+});
+
+describe("checking Podman quickly", () => {
+  it("takes `podman version` for local Podman only, not for a remote service", () => {
+    expect(localEngine('{"Client":{"Version":"5.7.0"}}')).toBe(true);
+    expect(localEngine('{"Client":{"Version":"5.7.0"},"Server":{"Version":"5.7.0"}}')).toBe(false);
+    expect(localEngine("Cannot connect to Podman")).toBe(false);
+    expect(localEngine("null")).toBe(false);
+  });
 });
