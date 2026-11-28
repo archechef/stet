@@ -105,9 +105,10 @@ export class Previews {
   /**
    * The region of the compiled paper where a change lands, before and after (as images in the
    * preview cache). Text changes in .tex files only; slow (it compiles), so callers show the
-   * change first and the preview once it is ready.
+   * change first and the preview once it is ready. `pages`: with the page view (whole pages, the
+   * changed words marked), which a hover doesn't need; rendered from the same build when asked for.
    */
-  async preview(id: string): Promise<PreviewResult> {
+  async preview(id: string, opts: { pages?: boolean } = {}): Promise<PreviewResult> {
     const item = await this.stet.store.getItem(id.toUpperCase());
     if (!item) throw notFound(`Unknown item '${id}'.`);
     const { cfg, builder } = await this.current();
@@ -125,7 +126,7 @@ export class Previews {
     // the document broken (\begin{proof} without its \end). Whatever file they are in: the
     // bibliography entry a citation needs, the chapter its \include adds (core profile review db49f7d, 6).
     const together = (list: Item[]) => list.filter((i) => i.id !== item.id && i.baseCommit === item.baseCommit);
-    const unit = isLive(item.status) ? together(linkedRest([item.id], await this.stet.lookup())) : [];
+    const unit = isLive(item.status) ? together(linkedRest([item.id], await this.stet.lookupAround([item]))) : [];
     /** Changes a preview can't apply (binary files): named in its note. */
     const left = new Set<string>();
     const request = async (all: Item[], tag: string): Promise<PreviewRequest | null> => {
@@ -186,7 +187,7 @@ export class Previews {
           ]
         : []),
     ];
-    let best: { r: PreviewResult; note: string } | null = null;
+    let best: { r: PreviewResult; note: string; req: PreviewRequest } | null = null;
     const errors = (x: PreviewResult) => (x.status === "ready" ? (x.warning?.count ?? 0) : Infinity);
     for (const t of tries) {
       const req = t === tries[0] ? first : await request(t.others, t.tag);
@@ -194,10 +195,11 @@ export class Previews {
       const r = await builder.preview(req);
       if (r.status !== "ready" && (r.status !== "failed" || r.cause !== "change")) return r; // the base itself, or no spot
       const note = t.others.length ? t.note(t.others) : "";
-      if (!best || errors(r) < errors(best.r)) best = { r, note };
+      if (!best || errors(r) < errors(best.r)) best = { r, note, req };
       if (r.status === "ready" && !r.warning) break;
     }
-    const r = best!.r;
+    // The page view of the one shown only: the builds tried before it need none.
+    const r = opts.pages && best!.r.status === "ready" && !best!.r.pages ? await builder.preview(best!.req, { pages: true }) : best!.r;
     if (r.status !== "ready") return tries.length > 1 ? { ...r, message: `${r.message} Not together with the other changes of its round either.` } : r;
     const missing = left.size ? `Without ${[...left].join(", ")}: a preview can't include changes to binary files.` : "";
     const note = [best!.note, missing].filter(Boolean).join(" ");

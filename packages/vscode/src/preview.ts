@@ -18,13 +18,26 @@ import { type Settings, setting } from "./settings.js";
 
 type Target = { project: Project; item: Item };
 
+/** A preview to build: see `PreviewPanel.queue`. */
+type Queued = { t: Target; key: string; pages: boolean; why: "now" | "ahead" | "round" };
+
+/** How soon each kind is built: what was asked for now first, a new round's changes last. */
+const rank = (why: Queued["why"]) => (why === "now" ? 0 : why === "ahead" ? 1 : 2);
+
 const keyOf = (t: Target) => `${t.project.mainPath}|${t.item.id}|${t.item.baseCommit}|${t.item.range.start}|${t.item.newText.length}`;
 
 export class PreviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private current: Target | undefined;
   private readonly results = new Map<string, PanelResult>();
-  private readonly queue: Target[] = [];
+  /**
+   * Previews to build, in order. `pages`: with the page view (the panel shows it; a hover doesn't).
+   * `why`: asked for now (the change selected or hovered), the panel's next changes, or the first
+   * changes of a round that just arrived. The next changes are dropped when the selection moves on.
+   */
+  private readonly queue: Queued[] = [];
+  /** The one being built. */
+  private active: { key: string; pages: boolean } | undefined;
   private running = false;
 
   constructor(
@@ -64,7 +77,7 @@ export class PreviewPanel implements vscode.Disposable {
       this.panel.onDidDispose(() => {
         this.panel = undefined;
         this.current = undefined;
-        this.queue.length = 0; // nothing to build ahead for while it's closed
+        this.dropAhead(); // nothing to build ahead for while it's closed
       });
       this.panel.webview.onDidReceiveMessage((m) => {
         if (m?.type === "setup" && this.current) void this.setup(this.current.project).then(() => this.refresh());
@@ -82,7 +95,15 @@ export class PreviewPanel implements vscode.Disposable {
 
   /** Build `t` in the background (for the hover), unless it is built or queued. */
   prefetch(t: Target): void {
-    this.request(t, true);
+    this.request(t, { why: "now", pages: false });
+  }
+
+  /**
+   * Build `t` when nothing else waits: one of the first changes of a round that just arrived
+   * (setting stet.previewsAhead), so it is ready when the reviewer gets to it.
+   */
+  prebuild(t: Target): void {
+    this.request(t, { why: "round", pages: false });
   }
 
   /** Show `t` if the panel is open (the selection moved). */
@@ -92,8 +113,10 @@ export class PreviewPanel implements vscode.Disposable {
     if (this.current && keyOf(this.current) === keyOf(t)) return;
     this.current = t;
     this.render();
-    this.request(t, true);
-    for (const n of this.next(t, 2)) this.request(n, false);
+    // The selection overtakes what was built ahead for the change before (performance review 27bf2c8, 4).
+    this.dropAhead();
+    this.request(t, { why: "now", pages: true });
+    for (const n of this.next(t, 2)) this.request(n, { why: "ahead", pages: true });
   }
 
   /** Forget results (after setting previews up, or when the project changed under them). */
@@ -104,10 +127,32 @@ export class PreviewPanel implements vscode.Disposable {
     if (t) this.follow(t);
   }
 
-  private request(t: Target, first: boolean): void {
-    if (this.results.has(keyOf(t)) || this.queue.some((q) => keyOf(q) === keyOf(t))) return;
-    if (first) this.queue.unshift(t);
-    else this.queue.push(t);
+  private dropAhead(): void {
+    for (let i = this.queue.length - 1; i >= 0; i--) if (this.queue[i]!.why === "ahead") this.queue.splice(i, 1);
+  }
+
+  /**
+   * Queue `t`, unless it is built (with its pages, if wanted) or being built. Asked for now, it
+   * goes first, also when it was queued already; else after what was asked for now.
+   */
+  private request(t: Target, want: { why: Queued["why"]; pages: boolean }): void {
+    const key = keyOf(t);
+    const have = this.results.get(key);
+    if (have && (!want.pages || have.status !== "ready" || have.pages)) return;
+    if (this.active?.key === key && (!want.pages || this.active.pages)) return;
+    const at = this.queue.findIndex((q) => q.key === key);
+    const entry: Queued = at >= 0 ? this.queue.splice(at, 1)[0]! : { t, key, pages: false, why: want.why };
+    entry.pages ||= want.pages;
+    const sooner = rank(want.why) < rank(entry.why);
+    if (sooner) entry.why = want.why;
+    if (at >= 0 && !sooner && want.why !== "now")
+      this.queue.splice(at, 0, entry); // keeps its place
+    else if (entry.why === "now") this.queue.unshift(entry);
+    else {
+      // After everything as urgent or more.
+      const i = this.queue.findIndex((q) => rank(q.why) > rank(entry.why));
+      this.queue.splice(i < 0 ? this.queue.length : i, 0, entry);
+    }
     void this.pump();
   }
 
@@ -116,19 +161,23 @@ export class PreviewPanel implements vscode.Disposable {
     if (this.running) return;
     this.running = true;
     try {
-      for (let t = this.queue.shift(); t; t = this.queue.shift()) {
+      for (let q = this.queue.shift(); q; q = this.queue.shift()) {
+        const { t, key, pages } = q;
+        this.active = { key, pages };
         let r: PanelResult;
         try {
-          r = await (this.rendering?.applies(t) ? this.rendering.render(t) : t.project.stet.preview(t.item.id));
+          r = await (this.rendering?.applies(t) ? this.rendering.render(t) : t.project.stet.preview(t.item.id, { pages }));
         } catch (e: any) {
           r = { status: "failed", message: "Stet couldn't build the preview.", log: String(e?.message ?? e) };
         }
-        this.results.set(keyOf(t), r);
+        this.active = undefined;
+        this.results.set(key, r);
         const missing = r.status === "failed" ? r.missing : r.status === "ready" ? r.warning?.missing : undefined;
         if (missing?.action) this.onMissing(t.project, missing);
-        if (this.current && keyOf(this.current) === keyOf(t)) this.render();
+        if (this.current && keyOf(this.current) === key) this.render();
       }
     } finally {
+      this.active = undefined;
       this.running = false;
     }
   }

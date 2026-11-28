@@ -303,15 +303,26 @@ export class ReviewCommands {
     // accept uses it. A save it refuses stops the accept.
     if (!(await this.ext.saveWording(p, ids, files))) return;
     await this.ext.run(p, async () => {
-      // Your unsaved edits of these files are saved only for an accept that will work (D7).
+      // Your unsaved edits of these files are saved only for an accept that will work (D7). With
+      // none, there is nothing to save, and the accept itself checks the same (performance
+      // review 27bf2c8, 1).
+      const unsaved = this.ext.unsavedTexts(p, files);
+      if (Object.keys(unsaved).length) {
+        try {
+          await p.stet.checkAccept(ids, { ...opts, unsaved });
+        } catch (e) {
+          if (this.offerInstead(p, ids, e)) return;
+          throw e;
+        }
+        await this.ext.saveFiles(p, files);
+      }
+      let r: Awaited<ReturnType<typeof p.stet.accept>>;
       try {
-        await p.stet.checkAccept(ids, { ...opts, unsaved: this.ext.unsavedTexts(p, files) });
+        r = await p.stet.accept(ids, opts);
       } catch (e) {
         if (this.offerInstead(p, ids, e)) return;
         throw e;
       }
-      await this.ext.saveFiles(p, files);
-      const r = await p.stet.accept(ids, opts);
       this.ext.undos.noteDecision(p, r.accepted, "accept");
       const msg = [
         `Accepted ${r.accepted.map((i) => i.id).join(", ")}${this.ext.replies.inWhich(p)}${r.committed ? ` (committed ${r.committed.slice(0, 7)})` : ""}.`,

@@ -184,7 +184,9 @@ exports.run = async function run() {
               const items = join(previewDir, base, "items");
               if (!existsSync(items)) continue;
               const hit = readdirSync(items).find((d) => d.startsWith(`${fx.items[0]}-`) && existsSync(join(items, d, "result.json")));
-              if (hit) return JSON.parse(readFileSync(join(items, hit, "result.json"), "utf8"));
+              // The panel's preview: written first with the regions, then with its page view.
+              const r = hit && JSON.parse(readFileSync(join(items, hit, "result.json"), "utf8"));
+              if (r && (r.status !== "ready" || r.pages)) return r;
             }
             return null;
           },

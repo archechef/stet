@@ -7,6 +7,8 @@ import { warn } from "./log.js";
 import { type Snapshot, shownAgentText } from "./model.js";
 
 export class Project implements vscode.Disposable {
+  /** Whether `snapshot` has been read from the store (it starts empty). */
+  loaded = false;
   snapshot: Snapshot = { agents: [], changesets: [], groups: [], items: [], notes: [], syncNeeded: new Set(), uncommitted: [], unshared: false, missing: [] };
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
@@ -111,6 +113,7 @@ export class Project implements vscode.Disposable {
     const uncommitted = shown.items.filter(isUncommitted);
     this.config = config;
     this.snapshot = { ...this.snapshot, agents, ...shown, uncommitted };
+    this.loaded = true;
     this.changed.fire();
     this.scheduleChecks();
   }

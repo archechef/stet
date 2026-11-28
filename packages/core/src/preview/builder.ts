@@ -11,7 +11,7 @@ import { filterOverrides, type Repo } from "../git.js";
 import { inlineDiff } from "../inline.js";
 import type { LanguageProfile, SetupAction, Typesetter } from "../lang/profile.js";
 import { writeInside } from "../safefs.js";
-import { type Eol, fromLf, isSafeRepoPath, lineOf } from "../text.js";
+import { type Eol, fromLf, isSafeRepoPath, lineOf, sha256 } from "../text.js";
 import type { Token } from "../tokenizer.js";
 import { type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
 import { type Box, changeMarks, findWordsIn, type Located, markRuns, type PdfWord, parseWords, type SyncBox, wordBoxes, wordDiff } from "./words.js";
@@ -128,15 +128,25 @@ export interface PreviewRequest {
   files?: PreviewFile[];
 }
 
+const NO_SPOT: PreviewResult = {
+  status: "no-spot",
+  message: "This change has no place of its own on the page (for example the preamble, a macro or bibliography data).",
+};
+
 const RESOLUTION = 200; // dpi of the rendered region: sharp enough to zoom in
 
 const PAGE_RESOLUTION = 170; // dpi of whole pages in the page viewer
 
 const KEEP_BASES = 3;
 
+/** Compiled documents kept per base: the next change of the same linked part or round reuses one. */
+const KEEP_DOCS = 3;
+
 /** Builds previews for one project, with a cache under `root` (`<store>/previews`). */
 export class PreviewBuilder {
   private readonly building = new Map<string, Promise<unknown>>();
+  /** Compiled documents a preview is reading now: never pruned under it. */
+  private readonly inUse = new Set<string>();
   private readonly ts: Typesetter;
   private readonly tokenize: ((text: string) => Token[]) | undefined;
 
@@ -163,7 +173,12 @@ export class PreviewBuilder {
   /** Run one program of a build, isolated. */
   private run = (work: string, cmd: string[]) => runIsolated(this.env, this.cfg, this.ts, work, cmd);
 
-  async preview(req: PreviewRequest): Promise<PreviewResult> {
+  /**
+   * The preview of a change: the region where it lands, after and before. With `pages`, also the
+   * page view (whole pages with the changed words marked): a hover needs only the region, so the
+   * pages are rendered when a page viewer asks, from the same build (performance review 27bf2c8, 5).
+   */
+  async preview(req: PreviewRequest, opts: { pages?: boolean } = {}): Promise<PreviewResult> {
     if (this.env.status !== "ready") return { status: "unavailable", message: this.env.message, ...(this.env.fix ? { fix: this.env.fix } : {}) };
     // Both name folders: a commit hash and an item id with a hash, nothing else.
     if (!/^[0-9a-f]{40,64}$/.test(req.base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(req.key)) {
@@ -171,6 +186,22 @@ export class PreviewBuilder {
     }
     const baseDir = this.baseDir(req.base);
     const itemDir = join(baseDir, "items", req.key);
+    const cached = await this.cachedResult(itemDir);
+    const r =
+      cached ??
+      (await this.once(itemDir, async () => {
+        const base = await this.once(join(baseDir, "base"), () => this.buildBase(req.base, baseDir));
+        const result = await this.buildItem(req, base, baseDir, itemDir);
+        await mkdir(itemDir, { recursive: true });
+        await writeFile(join(itemDir, "result.json"), JSON.stringify(result));
+        return result;
+      }));
+    if (opts.pages && r.status === "ready" && !r.pages) return this.once(`${itemDir}#pages`, () => this.addPages(req, r, baseDir, itemDir));
+    return r;
+  }
+
+  /** A built result of this change's folder, if it is there and points only into it. */
+  private async cachedResult(itemDir: string): Promise<PreviewResult | null> {
     const cached = await readFile(join(itemDir, "result.json"), "utf8").then(
       (t) => JSON.parse(t) as PreviewResult,
       () => null,
@@ -178,19 +209,44 @@ export class PreviewBuilder {
     // Only images in this change's own folder: a tampered record must not point anywhere else.
     const pagesOk = (r: PreviewResult) =>
       r.status !== "ready" || !r.pages || [r.pages.after.file, r.pages.before?.file].every((f) => f === undefined || insideTree(f, this.root));
-    if (
-      cached &&
+    return cached &&
       pagesOk(cached) &&
       (cached.status !== "ready" || (insideDir(cached.after?.file, itemDir) && (cached.before === null || insideDir(cached.before?.file, itemDir))))
-    )
-      return cached;
-    return this.once(itemDir, async () => {
-      const base = await this.once(join(baseDir, "base"), () => this.buildBase(req.base, baseDir));
-      const result = await this.buildItem(req, base, baseDir, itemDir);
-      await mkdir(itemDir, { recursive: true });
-      await writeFile(join(itemDir, "result.json"), JSON.stringify(result));
-      return result;
-    });
+      ? cached
+      : null;
+  }
+
+  /**
+   * The page view of a built preview: its pages' images, rendered now, with the marks worked out
+   * when it was built (`pages.json`). The result as it was if there is none (the words couldn't be read).
+   */
+  private async addPages(req: PreviewRequest, r: PreviewResult & { status: "ready" }, baseDir: string, itemDir: string): Promise<PreviewResult> {
+    const now = await this.cachedResult(itemDir);
+    if (now?.status === "ready" && now.pages) return now; // another caller was first
+    const draft = await readFile(join(itemDir, "pages.json"), "utf8").then(
+      (t) => JSON.parse(t) as PageDraft,
+      () => null,
+    );
+    if (!draft || !Number.isInteger(draft.after?.page) || (draft.before && !Number.isInteger(draft.before.page))) return r;
+    try {
+      const base = await readFile(join(baseDir, "base", "build.json"), "utf8").then((t) => JSON.parse(t) as { pdf: string | null });
+      const after: PageSide = {
+        ...draft.after,
+        file: await this.renderPage(itemDir, "after.pdf", draft.after.page, join(itemDir, "pages", `after-${draft.after.page}.png`)),
+      };
+      const before: PageSide | null =
+        draft.before && base.pdf && safeRel(base.pdf)
+          ? {
+              ...draft.before,
+              file: await this.renderPage(join(baseDir, "base", "src"), base.pdf, draft.before.page, join(baseDir, "pages", `${draft.before.page}.png`)),
+            }
+          : null;
+      const full: PreviewResult = { ...r, pages: { base: req.base, key: req.key, after, before } };
+      await writeFile(join(itemDir, "result.json"), JSON.stringify(full));
+      return full;
+    } catch {
+      return r;
+    }
   }
 
   /** The folder of a base commit's builds, for this identity. */
@@ -256,32 +312,37 @@ export class PreviewBuilder {
       };
     }
     if (!base.pdf) return this.failure("base", "Your document doesn't compile without this change either.", base.log);
-    const noSpot: PreviewResult = {
-      status: "no-spot",
-      message: "This change has no place of its own on the page (for example the preamble, a macro or bibliography data).",
-    };
     const target = req.changes[req.target]!;
-    if (this.ts.noSpot(target.baseText, target.range.start, target.file === base.root)) return noSpot;
+    if (this.ts.noSpot(target.baseText, target.range.start, target.file === base.root)) return NO_SPOT;
 
-    // The changes in the base's copy: reusing its build makes the second run quick.
-    const work = join(itemDir, "build");
-    await rm(work, { recursive: true, force: true });
-    await mkdir(itemDir, { recursive: true });
-    // Copy-on-write where the filesystem can (btrfs, XFS, APFS): figures aren't duplicated.
-    await cp(join(base.dir, "src"), work, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
-    // The base's PDF must not pass for this build's if this one produces none.
-    for (const out of this.ts.outputs(base.root)) await rm(join(work, out), { force: true });
     const applied = applyChanges(req.changes, req.target);
-    if (!applied) return { status: "failed", cause: "change", message: "The changes to preview overlap; Stet can't apply them together.", log: "" };
-    for (const [file, text] of applied.files) await writeInside(work, file, fromLf(text, req.changes.find((c) => c.file === file)!.eol));
-    for (const f of req.files ?? []) {
-      if (applied.files.has(f.file) || !isSafeRepoPath(f.file))
-        return { status: "failed", cause: "change", message: "The changes to preview overlap; Stet can't apply them together.", log: "" };
-      if (f.text === null) await rm(join(work, f.file), { force: true });
-      else await writeInside(work, f.file, fromLf(f.text, f.eol));
+    const overlap: PreviewResult = { status: "failed", cause: "change", message: "The changes to preview overlap; Stet can't apply them together.", log: "" };
+    if (!applied) return overlap;
+    for (const f of req.files ?? []) if (applied.files.has(f.file) || !isSafeRepoPath(f.file)) return overlap;
+    await mkdir(itemDir, { recursive: true });
+    // The document these changes make, compiled once: the other changes of a linked part, or of
+    // a round shown together, make the same one (performance review 27bf2c8, 7).
+    const doc = await this.compiledDoc(req, applied.files, base, baseDir);
+    if (!doc.pdf) return this.failure("change", "The document doesn't compile with this change.", doc.log);
+    this.inUse.add(doc.dir);
+    try {
+      return await this.fromDoc(req, applied, { ...base, root: base.root, pdf: base.pdf }, baseDir, itemDir, { dir: doc.dir, pdf: doc.pdf, log: doc.log });
+    } finally {
+      this.inUse.delete(doc.dir);
     }
-    const built = await this.ts.compile(this.run, work, base.root, this.cfg);
-    if (!built.pdf) return this.failure("change", "The document doesn't compile with this change.", built.log);
+  }
+
+  /** The rest of `buildItem`: the regions, the page view's marks, and the errors, from the compiled document. */
+  private async fromDoc(
+    req: PreviewRequest,
+    applied: NonNullable<ReturnType<typeof applyChanges>>,
+    base: { dir: string; root: string; pdf: string; log: string },
+    baseDir: string,
+    itemDir: string,
+    doc: { dir: string; pdf: string; log: string },
+  ): Promise<PreviewResult> {
+    const target = req.changes[req.target]!;
+    const docPdf = join(doc.dir, doc.pdf);
 
     const after = applied.files.get(target.file)!;
     const lines = (text: string, from: number, to: number) => [lineOf(text, from), lineOf(text, Math.max(from, to - 1))];
@@ -294,15 +355,15 @@ export class PreviewBuilder {
     const spansAfter = same.map(({ c, k }, n) => around(after, applied.starts[k]!, applied.starts[k]! + c.newText.length, whole[n]));
     const spansBefore = same.map(({ c }, n) => around(c.baseText, c.range.start, c.range.end, whole[n]));
     const afterAt = await this.region(
-      work,
-      built.pdf,
+      doc.dir,
+      docPdf,
       target.file,
       lines(after, applied.start, applied.start + target.newText.length),
       join(itemDir, "after.png"),
       base.root,
       spansAfter,
     );
-    if (!afterAt) return noSpot;
+    if (!afterAt) return NO_SPOT;
     const beforeAt = await this.region(
       join(base.dir, "src"),
       join(base.dir, "src", base.pdf),
@@ -312,80 +373,119 @@ export class PreviewBuilder {
       base.root,
       spansBefore,
     );
-    const [afterImg, beforeImg] = [afterAt.img, beforeAt?.img ?? null];
-    // Whole pages with the changed words marked (a word diff of the two versions, where the changes are).
-    const pages = await this.pageView(
-      built.pdf,
-      afterImg.page,
-      base,
-      beforeImg?.page ?? null,
-      req,
-      itemDir,
-      baseDir,
-      afterAt.found,
-      beforeAt?.found ?? [],
-    ).catch(() => undefined);
-    await rm(work, { recursive: true, force: true }); // keep the images and this version's PDF only
+    // This version's PDF, for the page view and its other pages (the compiled document may be
+    // pruned), and the page view's marks: its images are rendered when a viewer asks (addPages).
+    await cp(docPdf, join(itemDir, "after.pdf"), { mode: constants.COPYFILE_FICLONE });
+    const draft = await this.pageDraft(itemDir, afterAt, base, beforeAt).catch(() => null);
+    if (draft) await writeFile(join(itemDir, "pages.json"), JSON.stringify(draft));
     await utimes(baseDir, new Date(), new Date()).catch(() => undefined);
     // Errors only this version has: the PDF is there, but the reviewer should know.
     const known = new Set(this.ts.errorsOf(base.log));
-    const fresh = this.ts.errorsOf(built.log).filter((e) => !known.has(e));
+    const fresh = this.ts.errorsOf(doc.log).filter((e) => !known.has(e));
     return {
       status: "ready",
       typesetter: this.ts.name,
-      before: beforeImg,
-      after: afterImg,
-      ...(pages ? { pages } : {}),
+      before: beforeAt?.img ?? null,
+      after: afterAt.img,
       ...(fresh.length
         ? {
             warning: {
               message: `${this.ts.name} reported ${fresh.length === 1 ? "an error" : `${fresh.length} errors`} with this change that the document doesn't have without it.`,
-              log: this.ts.excerpt(built.log),
+              log: this.ts.excerpt(doc.log),
               count: fresh.length,
-              ...this.missingIn(built.log),
+              ...this.missingIn(doc.log),
             },
           }
         : {}),
     };
   }
 
-  /** Keep this version's PDF, and make the page view: the change's page in each version, with marks. */
-  private async pageView(
-    afterPdf: string,
-    aPage: number,
-    base: { dir: string; pdf: string | null },
-    bPage: number | null,
+  /**
+   * The base's copy with `files` (the changes applied) and `req.files` in it, compiled: once per
+   * resulting document, kept for the next change that makes the same one. Reusing the base's
+   * build in the copy makes the run quick.
+   */
+  private async compiledDoc(
     req: PreviewRequest,
-    itemDir: string,
+    files: Map<string, string>,
+    base: { dir: string; root: string | null },
     baseDir: string,
-    aFound: Located[],
-    bFound: Located[],
-  ): Promise<PageView | undefined> {
-    await cp(afterPdf, join(itemDir, "after.pdf"), { mode: constants.COPYFILE_FICLONE });
+  ): Promise<{ dir: string; pdf: string | null; log: string }> {
+    const eolOf = (file: string) => req.changes.find((c) => c.file === file)!.eol;
+    const written = [
+      ...[...files].map(([file, text]) => ({ file, text: fromLf(text, eolOf(file)) as string | null })),
+      ...(req.files ?? []).map((f) => ({ file: f.file, text: f.text === null ? null : fromLf(f.text, f.eol) })),
+    ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    const id = sha256(JSON.stringify(written.map((w) => [w.file, w.text]))).slice(0, 24);
+    const dir = join(baseDir, "docs", id);
+    return this.once(dir, async () => {
+      const prior = await readFile(join(dir, "build.json"), "utf8").then(
+        (t) => JSON.parse(t) as { pdf: string | null; log: string },
+        () => null,
+      );
+      if (prior && (prior.pdf === null || safeRel(prior.pdf))) {
+        await utimes(dir, new Date(), new Date()).catch(() => undefined);
+        return { dir, ...prior };
+      }
+      await mkdir(join(baseDir, "docs"), { recursive: true });
+      await this.pruneDocs(join(baseDir, "docs"));
+      const work = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
+      try {
+        // Copy-on-write where the filesystem can (btrfs, XFS, APFS): figures aren't duplicated.
+        await cp(join(base.dir, "src"), work, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+        // The base's PDF must not pass for this build's if this one produces none.
+        for (const out of this.ts.outputs(base.root!)) await rm(join(work, out), { force: true });
+        for (const w of written) {
+          if (w.text === null) await rm(join(work, w.file), { force: true });
+          else await writeInside(work, w.file, w.text);
+        }
+        const built = await this.ts.compile(this.run, work, base.root!, this.cfg);
+        const info = { pdf: built.pdf ? pdfIn(work, built.pdf) : null, log: built.log };
+        await writeFile(join(work, "build.json"), JSON.stringify(info));
+        // Another process may have been first, with the same document: either is it.
+        await rename(work, dir).catch(() => undefined);
+        return { dir, ...info };
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    });
+  }
+
+  /** Keep the newest few compiled documents of a base (each is a copy of the project). */
+  private async pruneDocs(docs: string): Promise<void> {
+    const dirs = (await readdir(docs, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory() && /^[0-9a-f]+$/.test(d.name));
+    const stamped = await Promise.all(dirs.map(async (d) => ({ p: join(docs, d.name), t: (await stat(join(docs, d.name))).mtimeMs })));
+    stamped.sort((a, b) => b.t - a.t);
+    for (const d of stamped.filter((x) => !this.inUse.has(x.p)).slice(KEEP_DOCS - 1)) await rm(d.p, { recursive: true, force: true });
+  }
+
+  /**
+   * The page view without its images: the change's page in each version, with the changed words
+   * marked (a word diff of the two versions, where the changes are). From what finding the
+   * regions read: page sizes and words (performance review 27bf2c8, 6).
+   */
+  private async pageDraft(itemDir: string, a: Region, base: { dir: string; pdf: string }, b: Region | null): Promise<PageDraft | null> {
+    if (!a.info.count) return null;
     const bWork = join(base.dir, "src");
-    const aInfo = await this.pdfInfo(itemDir, "after.pdf", aPage);
-    const bInfo = bPage && base.pdf ? await this.pdfInfo(bWork, base.pdf, bPage) : null;
-    if (!aInfo) return undefined;
+    const aPage = a.img.page;
+    const bPage = b?.img.page ?? null;
     // Three pages on each side: text that moves to the next page isn't a change.
-    const aWords = await this.pageWords(itemDir, "after.pdf", Math.max(1, aPage - 1), Math.min(aInfo.count, aPage + 1));
-    const bWords = bInfo && base.pdf ? await this.pageWords(bWork, base.pdf, Math.max(1, bPage! - 1), Math.min(bInfo.count, bPage! + 1)) : [];
+    const aWords = await this.wordsAround(a, itemDir, "after.pdf");
+    const bWords = b?.info.count ? await this.wordsAround(b, bWork, base.pdf) : [];
     const { inserted, removed } = wordDiff(bWords, aWords);
-    const after: PageSide = {
-      page: aPage,
-      ...aInfo,
-      file: await this.renderPage(itemDir, "after.pdf", aPage, join(itemDir, "pages", `after-${aPage}.png`)),
-      marks: markRuns(changeMarks(aWords, inserted, aFound).filter((w) => w.page === aPage)),
+    return {
+      after: { page: aPage, ...a.info, marks: markRuns(changeMarks(aWords, inserted, a.found).filter((w) => w.page === aPage)) },
+      before:
+        b?.info.count && bPage ? { page: bPage, ...b.info, marks: markRuns(changeMarks(bWords, removed, b.found).filter((w) => w.page === bPage)) } : null,
     };
-    const before: PageSide | null =
-      bInfo && base.pdf
-        ? {
-            page: bPage!,
-            ...bInfo,
-            file: await this.renderPage(bWork, base.pdf, bPage!, join(baseDir, "pages", `${bPage}.png`)),
-            marks: markRuns(changeMarks(bWords, removed, bFound).filter((w) => w.page === bPage)),
-          }
-        : null;
-    return { base: req.base, key: req.key, after, before };
+  }
+
+  /** The words of a region's page and the pages on either side: those it read, else read now. */
+  private async wordsAround(r: Region, work: string, pdfRel: string): Promise<PdfWord[]> {
+    const first = Math.max(1, r.img.page - 1);
+    const last = Math.min(r.info.count, r.img.page + 1);
+    if (r.words && r.words.first <= first && r.words.last >= last) return r.words.list.filter((w) => w.page >= first && w.page <= last);
+    return this.pageWords(work, pdfRel, first, last);
   }
 
   /**
@@ -455,15 +555,7 @@ export class PreviewBuilder {
    * Locate source lines in a PDF (the typesetter's `locate`) and render that region to `out`.
    * `found`: where the changes (`spans`) are on the page, for the page view's marks.
    */
-  private async region(
-    work: string,
-    pdf: string,
-    file: string,
-    lines: number[],
-    out: string,
-    root: string,
-    spans: Span3[] = [],
-  ): Promise<{ img: PreviewImage; found: Located[] } | null> {
+  private async region(work: string, pdf: string, file: string, lines: number[], out: string, root: string, spans: Span3[] = []): Promise<Region | null> {
     const pdfRel = relTo(work, pdf);
     const boxes = await this.ts.locate(this.run, work, pdfRel, file, lines, root);
     if (!boxes?.length) return null;
@@ -473,12 +565,18 @@ export class PreviewBuilder {
     let shown = boxes;
     let at = page;
     let located: Located[] = [];
+    let read: Region["words"];
     if (spans.length) {
       const pages = boxes.map((b) => b.page);
       const first = Math.min(...pages),
         last = Math.max(...pages) + 1;
-      const text = await this.run(work, ["pdftotext", "-bbox-layout", "-f", String(first), "-l", String(last), pdfRel, "-"]);
-      const words = text.code === 0 ? parseWords(text.stdout, first) : [];
+      // A page more on either side, for the page view's word diff (it needs the change's page and
+      // its neighbours): read once here.
+      const from = Math.max(1, first - 1);
+      const text = await this.run(work, ["pdftotext", "-bbox-layout", "-f", String(from), "-l", String(last + 1), pdfRel, "-"]);
+      const all = text.code === 0 ? parseWords(text.stdout, from) : [];
+      if (text.code === 0) read = { first: from, last: last + 1, list: all };
+      const words = all.filter((w) => w.page >= first && w.page <= last);
       const found = spans.map((s) => {
         const plain = (t: string) => this.ts.plainWords(t);
         const f = findWordsIn(words, plain(s.before).slice(-6), plain(s.text), plain(s.after).slice(0, 6), page);
@@ -494,6 +592,7 @@ export class PreviewBuilder {
     const info = await this.run(work, ["pdfinfo", "-f", String(at), "-l", String(at), pdfRel]);
     const size = /Page\s+\d+\s+size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout) ?? /Page size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout);
     if (!size) return null;
+    const count = Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1] ?? 0);
     const crop = cropRegion(shown, { width: Number(size[1]), height: Number(size[2]) });
     if (!crop) return null;
     const px = (pt: number) => String(Math.round((pt * RESOLUTION) / 72));
@@ -521,7 +620,12 @@ export class PreviewBuilder {
     ]);
     if (r.code !== 0) return null;
     await rename(join(work, `${name}.png`), out);
-    return { img: { file: out, page: crop.page }, found: located };
+    return {
+      img: { file: out, page: crop.page },
+      found: located,
+      info: { count, width: Number(size[1]), height: Number(size[2]) },
+      ...(read ? { words: read } : {}),
+    };
   }
 
   /** Check out `rev` into `dir`, with symbolic links as plain files (none may lead out of the build). */
@@ -589,6 +693,23 @@ export function applyChanges(changes: PreviewChange[], target: number): { files:
     files.set(file, text);
   }
   return start < 0 ? null : { files, start, starts };
+}
+
+/**
+ * Where a change is in one version's PDF: its region's image, its words found on the page, the
+ * page's size and the document's page count, and the words read on the way (pages `first` to `last`).
+ */
+interface Region {
+  img: PreviewImage;
+  found: Located[];
+  info: { count: number; width: number; height: number };
+  words?: { first: number; last: number; list: PdfWord[] };
+}
+
+/** A page view without its images (`pages.json`): they are rendered when a page viewer asks. */
+interface PageDraft {
+  after: Omit<PageSide, "file">;
+  before: Omit<PageSide, "file"> | null;
 }
 
 /** A change in one version's text: its text, and some text on either side. */

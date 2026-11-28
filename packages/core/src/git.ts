@@ -202,6 +202,46 @@ export class Repo {
     return res;
   }
 
+  /**
+   * Which of `paths` have uncommitted changes (staged, unstaged or untracked), as `status([p])`
+   * would say for each, in one `git status` per chunk of paths rather than one per path
+   * (performance review 27bf2c8, 3). A rename names both its paths.
+   */
+  async dirtyPaths(paths: readonly string[]): Promise<Set<string>> {
+    const want = new Set(paths);
+    const dirty = new Set<string>();
+    for (const chunk of chunks([...want], 500)) {
+      const parts = (await this.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...chunk])).split("\0");
+      for (let i = 0; i < parts.length; i++) {
+        const e = parts[i]!;
+        if (e.length < 4) continue;
+        const names = [e.slice(3)];
+        // A rename or copy: its source path follows as the next entry.
+        if (e[0] === "R" || e[0] === "C" || e[1] === "R" || e[1] === "C") names.push(parts[++i] ?? "");
+        for (const n of names) if (want.has(n)) dirty.add(n);
+      }
+    }
+    return new Set([...want].filter((p) => dirty.has(p))); // in the order given
+  }
+
+  /** The blob ids of `paths` in `rev` (null where it has none), in one `ls-tree` per chunk of paths. */
+  async blobIds(rev: string, paths: readonly string[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>(paths.map((p) => [p, null]));
+    for (const chunk of chunks([...out.keys()], 500)) {
+      const listed = await this.tryRun(["ls-tree", "-z", "--full-tree", rev, "--", ...chunk]);
+      if (listed === null) {
+        for (const p of chunk) out.set(p, await this.blobId(rev, p));
+        continue;
+      }
+      for (const entry of listed.split("\0")) {
+        const tab = entry.indexOf("\t");
+        const path = entry.slice(tab + 1);
+        if (tab > 0 && out.has(path)) out.set(path, entry.slice(0, tab).split(" ")[2] ?? null);
+      }
+    }
+    return out;
+  }
+
   /** Porcelain status lines (empty = clean). Untracked files count as dirty. */
   async status(paths: string[] = []): Promise<string[]> {
     const out = await this.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...paths]);
@@ -273,4 +313,11 @@ export class Repo {
     const wt = await this.tryRun(["config", "--file", join(common, "config"), "--get", "core.worktree"]);
     return wt ? resolve(common, wt).replace(/\\/g, "/") : listed;
   }
+}
+
+/** `list` in pieces of at most `n`, to keep command lines short. */
+function chunks<T>(list: T[], n: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n));
+  return out;
 }

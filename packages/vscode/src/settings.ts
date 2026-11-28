@@ -38,6 +38,8 @@ export type Settings = {
   runtime: Choice<"runtime">;
   shareEdits: Choice<"shareEdits">;
   pdfPreviews: Choice<"pdfPreviews">;
+  /** PDF previews built for the first changes of a round when it arrives; 0: only when a change is looked at. */
+  previewsAhead: number;
   /** The Review panel and History: changes by round, or by file. */
   groupBy: Choice<"groupBy">;
   /** History by file: the latest rounds shown per file; 0: all. */
@@ -56,6 +58,7 @@ export const DEFAULTS: Readonly<Settings> = {
   runtime: "auto",
   shareEdits: "manual",
   pdfPreviews: "both",
+  previewsAhead: 2,
   groupBy: "round",
   historyRoundsPerFile: 3,
 };

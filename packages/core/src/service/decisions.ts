@@ -282,7 +282,7 @@ export class Decisions {
       );
     }
     const warnings: string[] = [];
-    const look = await this.stet.lookup();
+    const look = await this.stet.lookupAround(items);
     const missing = linkedRest(
       items.map((i) => i.id),
       look,
@@ -361,8 +361,7 @@ export class Decisions {
       const { cfg, items, warnings, missing, overrides, res } = await this.planAccept(ids, opts, view);
       const files = new Set(items.flatMap((i) => [i.file, ...(i.oldFile ? [i.oldFile] : [])]));
       const wantCommit = opts.commit ?? cfg.autoCommit === "when-clean";
-      const dirtyBefore = new Set<string>();
-      if (wantCommit) for (const f of files) if ((await this.stet.repo.status([f])).length) dirtyBefore.add(f);
+      const dirtyBefore = wantCommit ? await this.stet.repo.dirtyPaths([...files]) : new Set<string>();
 
       if (res.failed.length) {
         // Remembered, so rejecting such an item afterwards doesn't block the change for good.
@@ -401,8 +400,7 @@ export class Decisions {
       const editedOf = (a: (typeof res.applied)[number]) => overrides.has(a.item.id) && overrides.get(a.item.id) !== a.item.newText;
       // What HEAD holds now, to tell later when the user has committed these files (ensureBase).
       const head = await this.stet.mainHead(cfg);
-      const headBlobs = new Map<string, string | null>();
-      for (const f of new Set(res.applied.map((a) => a.item.file))) headBlobs.set(f, await this.stet.repo.blobId(head, f));
+      const headBlobs = await this.stet.repo.blobIds(head, [...new Set(res.applied.map((a) => a.item.file))]);
       await this.stet.writeWorking(
         res.changes,
         res.applied.map((a) => ({ id: a.item.id, appliedText: appliedText(a), edited: editedOf(a) })),
@@ -520,7 +518,7 @@ export class Decisions {
     return this.stet.store.withLock(async () => {
       const items = opts.mode === "only" ? await this.stet.requireItems(ids) : await this.withMovePartners(await this.stet.requireItems(ids));
       for (const it of items) requirePending(it);
-      const look = await this.stet.lookup();
+      const look = await this.stet.lookupAround(items);
       const rest = linkedRest(
         items.map((i) => i.id),
         look,

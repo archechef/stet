@@ -4,6 +4,15 @@
 
 New:
 - **Resolve all notes** in the Review panel's title bar (✓✓, while notes are open) resolves every open note after asking.
+- **A new round's first PDF previews are built when it arrives,** so the first changes you look at are ready. The setting `stet.previewsAhead` says how many (2; `0` builds a preview only when you select or hover a change). They are built after anything you ask for.
+
+Faster, from a performance review (a 6-page paper, previews in Podman):
+- **PDF previews take about 2 s less each** (6.1 s to 4.0 s from the command line, which also checks Podman each time). A hover's preview no longer waits for the whole pages of the page view: they are rendered when the Preview panel shows the change, from the same build. Each version's page size and words are read once instead of twice.
+- **Changes that make the same document share one compile:** the second change of a linked part, or of a round shown together, skips LaTeX (6.1 s to 3.3 s). Stet keeps the last three compiled documents per version of your project.
+- **The change you select is built next,** before the changes the panel was building ahead for the one before; a change hovered again while it builds is built once.
+- **Accepting changes in many files is faster** with a commit: one `git status` and one `git ls-tree` for all files, instead of one each per file (25 files: about 56% less time).
+- **Rejecting or previewing a change reads only its linked changes,** not every change in the history; with 1,200 recorded changes a reject read all of them.
+- **VS Code accepts without checking twice** when the files involved have no unsaved edits.
 
 Fixes, from two maintainer reviews:
 - **Finishing a review commits only the files it names.** Git read file names as patterns, so committing `draft[1].tex` took `draft1.tex` along. Stet now has git read every path literally.

@@ -1318,6 +1318,12 @@
             "Not at all: nothing is compiled."
           ],
           "description": "Where PDF previews of changes are shown (LaTeX projects only). They are built in the background; the change itself shows at once."
+        },
+        "stet.previewsAhead": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "markdownDescription": "When an agent submits a round, build the PDF previews of its first changes (in the panel's order) in the background, so they are ready when you get to them. How many; `0`: build a preview only when you select or hover a change. Each one compiles your document, so a high number keeps your computer busy. Not with `#stet.pdfPreviews#` off."
         }
       }
     },

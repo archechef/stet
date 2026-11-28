@@ -405,6 +405,34 @@ export class StetExtension implements Host, vscode.Disposable {
       ["stet.openNotes", snaps.some((s) => s.notes.some((n) => n.state === "open"))],
     ];
     await Promise.all(context.map(([k, v]) => vscode.commands.executeCommand("setContext", k, v)));
+    this.prebuildNewRounds();
+  }
+
+  /** The rounds of each project seen so far, by project key: to tell when a new one arrives. */
+  private readonly seenRounds = new Map<string, Set<string>>();
+
+  /**
+   * A round that just arrived: build the PDF previews of its first changes, in the panel's order,
+   * after whatever the reviewer asked for (setting stet.previewsAhead). Not for the rounds there
+   * when the window opens.
+   */
+  private prebuildNewRounds(): void {
+    const ahead = setting("previewsAhead");
+    for (const p of this.projects.values()) {
+      if (!p.loaded) continue;
+      const key = foldPath(p.mainPath);
+      const ids = p.snapshot.changesets.map((c) => c.id);
+      const seen = this.seenRounds.get(key);
+      this.seenRounds.set(key, new Set(ids));
+      const fresh = seen ? ids.filter((id) => !seen.has(id)) : [];
+      if (!fresh.length || !ahead || previewPlace() === "off") continue;
+      const wanted = this.panel
+        .itemsInOrder()
+        .flatMap((e) => (e.project === p && e.node?.type === "item" ? [e.node.item] : []))
+        .filter((i) => fresh.includes(i.changeset) && i.status === "pending" && i.kind === "modify" && p.pdfPreview(i.file))
+        .slice(0, ahead);
+      for (const item of wanted) this.preview.prebuild({ project: p, item });
+    }
   }
 
   projectFor(uri: vscode.Uri): Project | undefined {

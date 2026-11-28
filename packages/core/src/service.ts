@@ -23,7 +23,9 @@ import {
   isAccepted,
   isLive,
   type Lookup,
+  linkedUnit,
   type MoveInfo,
+  moveOthers,
   type StetEvent,
 } from "./model.js";
 import type { DeliveredNote } from "./notes.js";
@@ -821,6 +823,39 @@ export class Stet {
     const items = new Map((await this.store.itemsReadOnly()).map((i) => [i.id, i]));
     const groups = new Map((await this.store.groups()).map((g) => [g.id, g]));
     return { item: (id) => items.get(id), group: (id) => groups.get(id) };
+  }
+
+  /**
+   * A `Lookup` with only what `linkedRest` and `linkedNames` can reach from `items`: the other ends
+   * of their moves and the units of their linked groups, and so on, with those items' groups.
+   * Rejecting one ungrouped change read every item of the history (performance review 27bf2c8, 2).
+   */
+  async lookupAround(items: readonly Item[]): Promise<Lookup> {
+    const found = new Map<string, Item>();
+    const groups = new Map<string, Group>();
+    const todo = [...items];
+    for (const it of items) found.set(it.id, it);
+    while (todo.length) {
+      const it = todo.pop()!;
+      const next = [...moveOthers(it)];
+      for (const gid of it.groups) {
+        let g = groups.get(gid);
+        if (!g) {
+          const got = await this.store.getGroup(gid);
+          if (!got) continue;
+          groups.set(gid, (g = got));
+        }
+        if (g.kind === "linked") next.push(...linkedUnit(g, it.id));
+      }
+      for (const id of next) {
+        if (found.has(id)) continue;
+        const o = await this.store.getItem(id);
+        if (!o) continue;
+        found.set(id, o);
+        todo.push(o);
+      }
+    }
+    return { item: (id) => found.get(id), group: (id) => groups.get(id) };
   }
 
   // -------------------------------------------------------------------------

@@ -878,7 +878,7 @@ export const COMMANDS: Command[] = [
         if (!r.ok) throw new StetError(`Building the preview image failed:\n${r.log.split("\n").slice(-15).join("\n")}`);
         return out(() => `${green("Done.")} ${r.status.message}${r.status.fix ? `\n  ${r.status.fix}` : ""}`, r.status);
       }
-      const r = await stet.preview(what);
+      const r = await stet.preview(what, { pages: opt.page !== undefined });
       // A whole page of the preview (the page viewer's): --page <n>, of the version --before or after.
       if (opt.page !== undefined) {
         if (r.status !== "ready" || !r.pages) throw new StetError(`No page view for ${what.toUpperCase()}: ${"message" in r ? r.message : "it has no pages"}`);

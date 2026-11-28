@@ -18,7 +18,10 @@ export const fake = {
   context: new Map<string, unknown>(),
   /** `workspace.textDocuments`. */
   documents: [] as unknown[],
+  /** Webview panels created, with their HTML. */
+  webviews: [] as { title: string; webview: { html: string } }[],
   reset() {
+    this.webviews.length = 0;
     this.settings.clear();
     this.statusMessages.length = 0;
     this.notifications.length = 0;
@@ -76,7 +79,26 @@ export class Disposable {
   }
 }
 
+export class Uri {
+  private constructor(
+    readonly scheme: string,
+    readonly fsPath: string,
+  ) {}
+  static file(path: string) {
+    return new Uri("file", path);
+  }
+  static joinPath(base: Uri, ...parts: string[]) {
+    return new Uri(base.scheme, [base.fsPath, ...parts].join("/"));
+  }
+  toString() {
+    return `${this.scheme}://${this.fsPath}`;
+  }
+}
+
+export const ViewColumn = { Active: -1, Beside: -2, One: 1 };
+
 export const workspace = {
+  workspaceFolders: undefined as unknown[] | undefined,
   get textDocuments() {
     return fake.documents;
   },
@@ -115,6 +137,23 @@ export const window = {
   },
   createStatusBarItem() {
     return { text: "", tooltip: "", command: "", accessibilityInformation: undefined, show() {}, hide() {}, dispose() {} };
+  },
+  createWebviewPanel(_type: string, title: string) {
+    const panel = {
+      title,
+      webview: {
+        html: "",
+        options: {},
+        cspSource: "fake:",
+        asWebviewUri: (u: Uri) => u,
+        onDidReceiveMessage: () => new Disposable(),
+        postMessage: async () => true,
+      },
+      onDidDispose: () => new Disposable(),
+      dispose() {},
+    };
+    fake.webviews.push(panel);
+    return panel;
   },
   createTextEditorDecorationType(options: unknown) {
     return { options, dispose() {} };
