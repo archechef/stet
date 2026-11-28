@@ -26,9 +26,9 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join, relative } from "node:path";
 import type { Typesetter } from "../lang/profile.js";
 
 export const PREVIEW_ISOLATIONS = ["auto", "container", "process"] as const;
@@ -196,6 +196,14 @@ export async function containerRuntime(opts: { podman?: string | null }, program
         trusted,
     };
   }
+  // Rootless Podman on Linux with systemd: the controllers it may use are those of the user's
+  // own cgroup, and `podman version` says it runs. `podman info` says both too, but takes over a
+  // second, on every command line call.
+  const own = await ownCgroupControllers();
+  if (own !== null) {
+    const v = await runProgram(podman, ["version", "--format", "{{.Client.Version}}"], { timeout: 30_000 });
+    if (v.code === 0) return { podman, memoryLimit: /\bmemory\b/.test(own) };
+  }
   // Podman answers only while its service runs: on macOS, its Linux machine.
   const info = await runProgram(podman, ["info", "--format", "{{.Host.CgroupControllers}}"], { timeout: 30_000 });
   if (info.code !== 0) {
@@ -210,6 +218,18 @@ export async function containerRuntime(opts: { podman?: string | null }, program
     };
   }
   return { podman, memoryLimit: /\bmemory\b/.test(info.stdout) };
+}
+
+/**
+ * The cgroup controllers delegated to this user's systemd instance (cgroup v2), which rootless
+ * Podman's containers can use; null where that isn't how this machine works (macOS, cgroup v1,
+ * root, no systemd).
+ */
+async function ownCgroupControllers(): Promise<string | null> {
+  if (process.platform !== "linux" || typeof process.getuid !== "function") return null;
+  const uid = process.getuid();
+  if (uid === 0) return null;
+  return readFile(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`, "utf8").catch(() => null);
 }
 
 /** Builds as a normal process need Poppler's pdftoppm and pdfinfo on the PATH: why not, or null. */
@@ -271,6 +291,145 @@ export function containerArgs(env: PreviewEnv, image: string, work: string, name
     image,
     ...cmd,
   ];
+}
+
+/** Commands run in one isolated place, one after another; `close` when done. */
+export interface IsolatedSession {
+  /** Run `cmd` in `dir` (the session's folder, or a folder in it), as `runIsolated` would. */
+  run(dir: string, cmd: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+  close(): Promise<void>;
+}
+
+/**
+ * The shell loop of a session's container: each line of its input is one command, quoted; its
+ * output and errors go to files, then come back after a header with their exit code and sizes.
+ */
+const SESSION_LOOP = [
+  "while IFS= read -r l; do",
+  '  ( eval "$l" ) </dev/null >/tmp/.stet-out 2>/tmp/.stet-err',
+  "  c=$?",
+  `  printf '@@STET@@ %s %s %s\\n' "$c" "$(wc -c </tmp/.stet-out)" "$(wc -c </tmp/.stet-err)"`,
+  "  cat /tmp/.stet-out /tmp/.stet-err",
+  "done",
+].join("\n");
+
+/** `s` as one word for the shell. */
+const shellWord = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Several commands of a build in one container, isolated exactly as `runIsolated` isolates one:
+ * starting a container takes about 0.13 s, and finding a change on the page takes five commands
+ * per version. Each command still has the build's timeout; one that runs over stops the container,
+ * and the rest run in containers of their own. Without a container, each runs as `runIsolated` does.
+ */
+export function openIsolated(env: PreviewEnv, cfg: PreviewConfig, typesetter: Typesetter, work: string): IsolatedSession {
+  const single: IsolatedSession = { run: (dir, cmd) => runIsolated(env, cfg, typesetter, dir, cmd), close: async () => undefined };
+  if (env.isolation !== "container" || /[:,]/.test(work)) return single;
+  const podman = env.podman ?? "podman";
+  const name = `stet-preview-${randomBytes(6).toString("hex")}`;
+  let child: ReturnType<typeof spawn> | null = null;
+  let dead = false;
+  let timedOut = false;
+  let buf = Buffer.alloc(0);
+  let waiting: ((r: { code: number; stdout: string; stderr: string } | null) => void) | null = null;
+  let queue: Promise<unknown> = Promise.resolve();
+  /** The container ended: what waits for it gets null. */
+  const ended = () => {
+    dead = true;
+    waiting?.(null);
+    waiting = null;
+  };
+  /** Stop it (a timeout, or output it can't read). */
+  const stop = () => {
+    if (dead) return;
+    try {
+      child?.kill("SIGKILL");
+    } catch {
+      /* gone already */
+    }
+    void runProgram(podman, ["rm", "--force", "--ignore", name]);
+    ended();
+  };
+  /** A whole answer in the buffer, taken out of it. */
+  const answer = () => {
+    const nl = buf.indexOf(10);
+    if (nl < 0) return null;
+    const m = /^@@STET@@ (-?\d+) (\d+) (\d+)$/.exec(buf.subarray(0, nl).toString("utf8").trim());
+    if (!m) {
+      stop();
+      return null;
+    }
+    const [o, e] = [Number(m[2]), Number(m[3])];
+    if (buf.length < nl + 1 + o + e) return null;
+    const out = buf.subarray(nl + 1, nl + 1 + o).toString("utf8");
+    const err = buf.subarray(nl + 1 + o, nl + 1 + o + e).toString("utf8");
+    buf = buf.subarray(nl + 1 + o + e);
+    return { code: Number(m[1]), stdout: out, stderr: err };
+  };
+  const start = () => {
+    try {
+      // `--interactive`: the commands come on its input.
+      const args = containerArgs(env, env.image ?? cfg.image, work, name, ["sh", "-c", SESSION_LOOP], typesetter.buildEnv(env, "/tmp", true));
+      child = spawn(podman, [args[0]!, "--interactive", ...args.slice(1)], {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      });
+    } catch {
+      dead = true;
+      return;
+    }
+    child.stdout!.on("data", (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      const r = waiting && answer();
+      if (r) {
+        const w = waiting!;
+        waiting = null;
+        w(r);
+      }
+    });
+    child.on("error", stop);
+    child.on("close", ended);
+    child.stdin!.on("error", stop);
+  };
+  const runOne = async (dir: string, cmd: string[]) => {
+    const rel = relative(work, dir);
+    // Outside its folder, or a word the loop can't take: a container of its own.
+    if (rel.startsWith("..") || isAbsolute(rel) || cmd.some((a) => /[\n\r\0]/.test(a))) return single.run(dir, cmd);
+    if (!child && !dead) start();
+    if (dead) return single.run(dir, cmd);
+    const line = `${rel ? `cd ${shellWord(rel.split("\\").join("/"))} && ` : ""}${cmd.map(shellWord).join(" ")}\n`;
+    const got = new Promise<{ code: number; stdout: string; stderr: string } | null>((resolve) => {
+      waiting = resolve;
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, cfg.timeout * 1000);
+    child!.stdin!.write(line);
+    const r = await got;
+    clearTimeout(timer);
+    if (r) return r;
+    // Ran over its time: as a single command reports it. The container didn't start or ended
+    // otherwise: this command, and the rest, in containers of their own.
+    return timedOut ? { code: -1, stdout: "", stderr: `Stopped after ${cfg.timeout} s.` } : single.run(dir, cmd);
+  };
+  return {
+    run: (dir, cmd) => {
+      const p = queue.then(() => runOne(dir, cmd));
+      queue = p.catch(() => undefined);
+      return p;
+    },
+    close: async () => {
+      await queue;
+      if (!child || dead) return;
+      const c = child;
+      const ended = new Promise<void>((r) => c.on("close", () => r()));
+      c.stdin!.end();
+      const t = setTimeout(stop, 10_000);
+      await ended;
+      clearTimeout(t);
+    },
+  };
 }
 
 /** Run one command of a build, isolated as configured, in `work` (paths inside it are relative). */

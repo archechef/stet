@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import { LATEX } from "../src/lang/index.js";
 import { PreviewBuilder, type PreviewRequest } from "../src/preview/builder.js";
+import { openIsolated } from "../src/preview/env.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
 const posix = process.platform !== "win32";
@@ -199,4 +200,86 @@ describe("previews: one compile per document, whole pages when asked for (5–7)
     expect(await b.preview(two(base, 0), { pages: true })).toEqual(panel);
     expect(readFileSync(log, "utf8")).toBe("");
   });
+});
+
+describe("several commands of a build in one container", () => {
+  /**
+   * A stand-in for Podman: `run` runs its command in the folder mounted at /work, as the container
+   * would, and logs each start to `log`; `rm` and `version` succeed.
+   */
+  function fakePodman(dir: string): { podman: string; log: string } {
+    const podman = join(dir, "podman");
+    const log = join(dir, "podman.log");
+    writeFileSync(log, "");
+    writeFileSync(
+      podman,
+      `#!/bin/sh
+[ "$1" = run ] || exit 0
+echo run >> '${log}'
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --volume) case "$2" in *:/work) work="\${2%:/work}";; esac; shift 2;;
+    localhost/img) shift; break;;
+    *) shift;;
+  esac
+done
+cd "$work" && exec "$@"
+`,
+    );
+    chmodSync(podman, 0o755);
+    return { podman, log };
+  }
+
+  it.skipIf(!posix)("runs them in one container, with their words, output, errors and exit codes as given", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const dir = stet.store.root;
+    const { podman, log } = fakePodman(dir);
+    const work = join(dir, "work");
+    mkdirSync(join(work, "sub dir"), { recursive: true });
+    writeFileSync(join(work, "sub dir", "f.txt"), "in the sub folder\n");
+    const env = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/bin", podman, image: "localhost/img", memoryLimit: false };
+    const s = openIsolated(env, { ...PV, timeout: 5 }, LATEX.typesetter!, work);
+    try {
+      const odd = ["it's", "a b", "$HOME", "`x`", "é ü"];
+      expect(await s.run(work, ["printf", "%s|", ...odd])).toEqual({ code: 0, stdout: `${odd.join("|")}|`, stderr: "" });
+      expect(await s.run(work, ["sh", "-c", "echo out; echo err >&2; exit 3"])).toEqual({ code: 3, stdout: "out\n", stderr: "err\n" });
+      expect((await s.run(join(work, "sub dir"), ["cat", "f.txt"])).stdout).toBe("in the sub folder\n");
+      // Output with lines like the loop's own, and a lot of it.
+      const big = await s.run(work, ["sh", "-c", "printf '@@STET@@ 0 0 0\\n'; seq 1 50000"]);
+      expect(big.stdout.startsWith("@@STET@@ 0 0 0\n1\n")).toBe(true);
+      expect(big.stdout.trim().split("\n")).toHaveLength(50001);
+      // Several at once: one after another, each its own answer.
+      const all = await Promise.all([1, 2, 3].map((n) => s.run(work, ["echo", String(n)])));
+      expect(all.map((r) => r.stdout)).toEqual(["1\n", "2\n", "3\n"]);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["run"]);
+      // A word with a line break can't go through the loop: a container of its own.
+      expect((await s.run(work, ["printf", "%s", "two\nlines"])).stdout).toBe("two\nlines");
+      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it.skipIf(!posix)(
+    "stops a command that runs over its time, and runs the next in a container of its own",
+    async () => {
+      const { stet } = await setup({ "main.tex": PAPER });
+      const dir = stet.store.root;
+      const { podman, log } = fakePodman(dir);
+      const work = join(dir, "work");
+      mkdirSync(work, { recursive: true });
+      const env = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/bin", podman, image: "localhost/img", memoryLimit: false };
+      const s = openIsolated(env, { ...PV, timeout: 1 }, LATEX.typesetter!, work);
+      try {
+        const slow = await s.run(work, ["sleep", "5"]);
+        expect(slow.code).toBe(-1);
+        expect(slow.stderr).toMatch(/Stopped after 1 s/);
+        expect((await s.run(work, ["echo", "next"])).stdout).toBe("next\n");
+        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["run", "run"]);
+      } finally {
+        await s.close();
+      }
+    },
+    15_000,
+  );
 });

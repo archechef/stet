@@ -13,7 +13,7 @@ import type { LanguageProfile, SetupAction, Typesetter } from "../lang/profile.j
 import { writeInside } from "../safefs.js";
 import { type Eol, fromLf, isSafeRepoPath, lineOf, sha256 } from "../text.js";
 import type { Token } from "../tokenizer.js";
-import { type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
+import { type IsolatedSession, openIsolated, type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
 import { type Box, changeMarks, findWordsIn, type Located, markRuns, type PdfWord, parseWords, type SyncBox, wordBoxes, wordDiff } from "./words.js";
 
 /**
@@ -230,17 +230,15 @@ export class PreviewBuilder {
     if (!draft || !Number.isInteger(draft.after?.page) || (draft.before && !Number.isInteger(draft.before.page))) return r;
     try {
       const base = await readFile(join(baseDir, "base", "build.json"), "utf8").then((t) => JSON.parse(t) as { pdf: string | null });
-      const after: PageSide = {
-        ...draft.after,
-        file: await this.renderPage(itemDir, "after.pdf", draft.after.page, join(itemDir, "pages", `after-${draft.after.page}.png`)),
-      };
-      const before: PageSide | null =
+      // The two pages at once.
+      const [afterFile, beforeFile] = await Promise.all([
+        this.renderPage(itemDir, "after.pdf", draft.after.page, join(itemDir, "pages", `after-${draft.after.page}.png`)),
         draft.before && base.pdf && safeRel(base.pdf)
-          ? {
-              ...draft.before,
-              file: await this.renderPage(join(baseDir, "base", "src"), base.pdf, draft.before.page, join(baseDir, "pages", `${draft.before.page}.png`)),
-            }
-          : null;
+          ? this.renderPage(join(baseDir, "base", "src"), base.pdf, draft.before.page, join(baseDir, "pages", `${draft.before.page}.png`))
+          : null,
+      ]);
+      const after: PageSide = { ...draft.after, file: afterFile };
+      const before: PageSide | null = draft.before && beforeFile ? { ...draft.before, file: beforeFile } : null;
       const full: PreviewResult = { ...r, pages: { base: req.base, key: req.key, after, before } };
       await writeFile(join(itemDir, "result.json"), JSON.stringify(full));
       return full;
@@ -354,25 +352,28 @@ export class PreviewBuilder {
     const whole = same.map(({ c }) => shownWhole(c.baseText.slice(c.range.start, c.range.end), c.newText, this.tokenize));
     const spansAfter = same.map(({ c, k }, n) => around(after, applied.starts[k]!, applied.starts[k]! + c.newText.length, whole[n]));
     const spansBefore = same.map(({ c }, n) => around(c.baseText, c.range.start, c.range.end, whole[n]));
-    const afterAt = await this.region(
-      doc.dir,
-      docPdf,
-      target.file,
-      lines(after, applied.start, applied.start + target.newText.length),
-      join(itemDir, "after.png"),
-      base.root,
-      spansAfter,
-    );
+    // Both versions at once, each in one container for all its commands.
+    const [afterAt, beforeAt] = await Promise.all([
+      this.region(
+        doc.dir,
+        docPdf,
+        target.file,
+        lines(after, applied.start, applied.start + target.newText.length),
+        join(itemDir, "after.png"),
+        base.root,
+        spansAfter,
+      ),
+      this.region(
+        join(base.dir, "src"),
+        join(base.dir, "src", base.pdf),
+        target.file,
+        lines(target.baseText, target.range.start, target.range.end),
+        join(itemDir, "before.png"),
+        base.root,
+        spansBefore,
+      ),
+    ]);
     if (!afterAt) return NO_SPOT;
-    const beforeAt = await this.region(
-      join(base.dir, "src"),
-      join(base.dir, "src", base.pdf),
-      target.file,
-      lines(target.baseText, target.range.start, target.range.end),
-      join(itemDir, "before.png"),
-      base.root,
-      spansBefore,
-    );
     // This version's PDF, for the page view and its other pages (the compiled document may be
     // pruned), and the page view's marks: its images are rendered when a viewer asks (addPages).
     await cp(docPdf, join(itemDir, "after.pdf"), { mode: constants.COPYFILE_FICLONE });
@@ -556,8 +557,27 @@ export class PreviewBuilder {
    * `found`: where the changes (`spans`) are on the page, for the page view's marks.
    */
   private async region(work: string, pdf: string, file: string, lines: number[], out: string, root: string, spans: Span3[] = []): Promise<Region | null> {
+    const session = openIsolated(this.env, this.cfg, this.ts, work);
+    try {
+      return await this.regionIn(session.run, work, pdf, file, lines, out, root, spans);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /** `region`, its commands run with `run`. */
+  private async regionIn(
+    run: IsolatedSession["run"],
+    work: string,
+    pdf: string,
+    file: string,
+    lines: number[],
+    out: string,
+    root: string,
+    spans: Span3[],
+  ): Promise<Region | null> {
     const pdfRel = relTo(work, pdf);
-    const boxes = await this.ts.locate(this.run, work, pdfRel, file, lines, root);
+    const boxes = await this.ts.locate(run, work, pdfRel, file, lines, root);
     if (!boxes?.length) return null;
     const page = boxes[0]!.page;
 
@@ -573,7 +593,7 @@ export class PreviewBuilder {
       // A page more on either side, for the page view's word diff (it needs the change's page and
       // its neighbours): read once here.
       const from = Math.max(1, first - 1);
-      const text = await this.run(work, ["pdftotext", "-bbox-layout", "-f", String(from), "-l", String(last + 1), pdfRel, "-"]);
+      const text = await run(work, ["pdftotext", "-bbox-layout", "-f", String(from), "-l", String(last + 1), pdfRel, "-"]);
       const all = text.code === 0 ? parseWords(text.stdout, from) : [];
       if (text.code === 0) read = { first: from, last: last + 1, list: all };
       const words = all.filter((w) => w.page >= first && w.page <= last);
@@ -589,7 +609,7 @@ export class PreviewBuilder {
         shown = located.filter((f) => f.words.some((w) => w.page === at)).flatMap((f) => wordBoxes(f.words.filter((w) => w.page === at)));
       }
     }
-    const info = await this.run(work, ["pdfinfo", "-f", String(at), "-l", String(at), pdfRel]);
+    const info = await run(work, ["pdfinfo", "-f", String(at), "-l", String(at), pdfRel]);
     const size = /Page\s+\d+\s+size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout) ?? /Page size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout);
     if (!size) return null;
     const count = Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1] ?? 0);
@@ -597,7 +617,7 @@ export class PreviewBuilder {
     if (!crop) return null;
     const px = (pt: number) => String(Math.round((pt * RESOLUTION) / 72));
     const name = `.region-${randomBytes(4).toString("hex")}`;
-    const r = await this.run(work, [
+    const r = await run(work, [
       "pdftoppm",
       "-f",
       String(crop.page),
