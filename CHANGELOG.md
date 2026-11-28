@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 — 2026-11-28
 
 New:
 - **Resolve all notes** in the Review panel's title bar (✓✓, while notes are open) resolves every open note after asking.
