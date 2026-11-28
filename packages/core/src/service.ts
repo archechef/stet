@@ -14,6 +14,7 @@ import {
   type Accepted,
   type Agent,
   type Changeset,
+  compareItemIds,
   FEEDBACK_TYPES,
   type Group,
   type HistoryEntry,
@@ -121,12 +122,29 @@ interface AcceptJournal {
    */
   files: { path: string; original: string | null; before: string | null; after: string | null; mode?: number }[];
 }
-/** Text changes accepted from the same base as `item` in its file, from `all` items (see `anchorNear`). */
+/**
+ * Accepted text changes by file and base, per list of items (the store's read-only list is the
+ * same array while nothing is written): locating 1,200 changes after an accept looked through
+ * all of them for each one.
+ */
+const acceptedIndex = new WeakMap<readonly Item[], Map<string, Accepted[]>>();
+
+/** Text changes accepted from the same base as `item` in its file, from `all` items, in id order (see `anchorNear`). */
 function neighboursIn(all: readonly Item[], item: Item): Neighbour[] {
-  return all
-    .filter(isAccepted)
-    .filter((i) => i.id !== item.id && i.kind === "modify" && i.file === item.file && i.baseCommit === item.baseCommit)
-    .map((i) => ({ range: { ...i.range }, oldText: i.oldText, text: i.resolution.appliedText }));
+  let index = acceptedIndex.get(all);
+  if (!index) {
+    index = new Map();
+    for (const i of all) {
+      if (!isAccepted(i) || i.kind !== "modify") continue;
+      const k = `${i.file}\0${i.baseCommit}`;
+      index.set(k, [...(index.get(k) ?? []), i]);
+    }
+    for (const list of index.values()) list.sort((a, b) => compareItemIds(a.id, b.id));
+    acceptedIndex.set(all, index);
+  }
+  return (index.get(`${item.file}\0${item.baseCommit}`) ?? [])
+    .filter((i) => i.id !== item.id)
+    .map((i) => ({ range: { ...i.range }, oldText: i.oldText, text: i.resolution.appliedText, first: compareItemIds(i.id, item.id) < 0 }));
 }
 
 /**

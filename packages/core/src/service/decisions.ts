@@ -379,9 +379,10 @@ export class Decisions {
       const stale: Item[] = [];
       const staleBy = new Map<string, string[]>();
       const acceptedIds = new Set(items.map((i) => i.id));
-      const others = (await this.stet.store.items()).filter((i) => isLive(i.status) && !acceptedIds.has(i.id) && files.has(i.file));
+      // Read only (not copied): copying 1,200 records took longer than deciding. Those made stale are copied below.
+      const others = (await this.stet.store.itemsReadOnly()).filter((i) => isLive(i.status) && !acceptedIds.has(i.id) && files.has(i.file));
       const spans = new Map(
-        (await locate(others, view, { refText: this.stet.refText, neighbours: this.stet.neighbours })).located.map((l) => [l.item.id, l.span]),
+        (await locate(others as Item[], view, { refText: this.stet.refText, neighbours: this.stet.neighbours })).located.map((l) => [l.item.id, l.span]),
       );
       for (const o of others) {
         const span = spans.get(o.id);
@@ -391,7 +392,7 @@ export class Decisions {
             (o.kind !== "modify" || a.item.kind !== "modify" || a.item.file !== o.file || (span && conflicts(span, a.span))),
         );
         if (hits.length) {
-          stale.push(o);
+          stale.push(structuredClone(o));
           staleBy.set(o.id, hits.map((a) => a.item.id).sort(compareItemIds));
         }
       }
@@ -667,7 +668,9 @@ export class Decisions {
         const sameText = (o: Item) => o.kind === "modify" && o.id !== it.id && o.file === it.file && o.baseCommit === it.baseCommit;
         const made = [it, ...unit.filter(sameText), ...acceptedOthers.filter(sameText)]
           .map((o) => ({ id: o.id, range: o.range, oldText: o.oldText, text: o.resolution.appliedText }))
-          .sort((a, b) => a.range.start - b.range.start || a.range.end - b.range.end);
+          // In the order accepting put them in (applyItems): two insertions at one place by their
+          // ids, so the text rebuilt here is the working copy's (it had the one undone first).
+          .sort((a, b) => a.range.start - b.range.start || a.range.end - b.range.end || compareItemIds(a.id, b.id));
         let after = "";
         let pos = 0;
         let start = it.range.start;

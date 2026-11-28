@@ -28,6 +28,11 @@ export interface Neighbour {
   range: Span;
   oldText: string;
   text: string;
+  /**
+   * An insertion at the same place as the item's own insertion: whether it comes before the
+   * item's (it has the lower id: accepting them together puts them in id order).
+   */
+  first?: boolean;
 }
 
 /**
@@ -36,27 +41,48 @@ export interface Neighbour {
  * a sentence rewritten up to the line break that the next change removes. With the neighbours in its reference, that context is the accepted text.
  */
 export function anchorNear(item: Anchorable, target: string, ref: string | undefined, neighbours: Neighbour[]): Span | null {
-  const span = anchor(item, target, ref);
-  if (span || ref === undefined) return span;
   const { start, end } = item.range;
+  const isInsertion = (r: Span, old: string) => !old && r.start === r.end;
+  // Another insertion accepted at the same place: which side of it this one goes on is in the ids,
+  // not in the text around them. Found with it in the reference first: with the context of one of
+  // them changed (a label renamed in the sentence before), the text alone put them the wrong way
+  // round.
+  const sameSpot = isInsertion(item.range, item.oldText) && neighbours.some((n) => isInsertion(n.range, n.oldText) && n.range.start === start);
+  if (!sameSpot) {
+    const span = anchor(item, target, ref);
+    if (span || ref === undefined) return span;
+  }
+  if (ref === undefined) return null;
   const others = neighbours
     .filter((n) => n.range.end <= start || n.range.start >= end)
     .filter((n) => ref.slice(n.range.start, n.range.end) === n.oldText)
-    .sort((a, b) => a.range.start - b.range.start);
-  if (!others.length) return null;
+    // As accepting made them (applyItems): at one place insertions before the change starting
+    // there, and in id order (`neighbours` come in id order). Sorted by start alone, an insertion
+    // and a deletion starting at one place looked like an overlap.
+    .sort((a, b) => a.range.start - b.range.start || Number(a.range.end > a.range.start) - Number(b.range.end > b.range.start));
+  /** Whether `n` is before the item: wholly before it, or an insertion at its place that comes first. */
+  const before = (n: Neighbour) =>
+    n.range.start === start && isInsertion(n.range, n.oldText) && isInsertion(item.range, item.oldText) ? !!n.first : n.range.end <= start;
   let text = "";
   let pos = 0;
   let shift = 0;
+  let built = !!others.length;
   for (const n of others) {
-    if (n.range.start < pos) return null; // neighbours overlapping each other: give up
+    if (n.range.start < pos) {
+      built = false; // neighbours overlapping each other: give up
+      break;
+    }
     text += ref.slice(pos, n.range.start) + n.text;
     pos = n.range.end;
-    if (n.range.end <= start) shift += n.text.length - n.oldText.length;
+    if (before(n)) shift += n.text.length - n.oldText.length;
   }
   text += ref.slice(pos);
   const range = { start: start + shift, end: end + shift };
-  if (text.slice(range.start, range.end) !== item.oldText) return null;
-  return anchor({ ...item, range, context: captureContext(text, range.start, range.end) }, target, text);
+  const near =
+    built && text.slice(range.start, range.end) === item.oldText
+      ? anchor({ ...item, range, context: captureContext(text, range.start, range.end) }, target, text)
+      : null;
+  return near ?? (sameSpot ? anchor(item, target, ref) : null);
 }
 
 /**
@@ -210,8 +236,12 @@ function findOldText(item: Anchorable, target: string, ref?: string): Span | nul
         // it there. Where the item's whole context is found once, somewhere else, and hardly at
         // the mapped place, that is the item's own (decisions review db49f7d, 1). Where the
         // mapped place still has most of its context (you edited near it), it stays.
-        const exact = exactWithContext(item, target);
-        if (exact && exact.start !== s && contextScore(s, e) < FUZZY_THRESHOLD) return exact;
+        // The cheap score first: searching the whole file for the context, for each of 1,200
+        // changes, was most of locating them.
+        if (contextScore(s, e) < FUZZY_THRESHOLD) {
+          const exact = exactWithContext(item, target);
+          if (exact && exact.start !== s) return exact;
+        }
         return { start: s, end: e };
       }
     } else {

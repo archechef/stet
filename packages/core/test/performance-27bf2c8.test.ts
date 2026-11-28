@@ -299,3 +299,30 @@ describe("checking Podman quickly", () => {
     expect(localEngine("null")).toBe(false);
   });
 });
+
+describe("records kept between operations", () => {
+  it("reads what another process wrote since, and only that", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "main.tex", "the problem of reviewing", "the task of reviewing");
+    edit(wt, "main.tex", "proposed by an AI", "proposed by an agent");
+    const { items } = await stet.submit("a", { title: "t" });
+    const { Stet } = await import("../src/service.js");
+    const other = await Stet.open(repo);
+    // Kept in this one; the other decides; this one sees it at once.
+    expect((await stet.listItems()).map((i) => i.status)).toEqual(["pending", "pending"]);
+    await other.accept([items[0]!.id]);
+    expect((await stet.listItems()).map((i) => i.status)).toEqual(["accepted", "pending"]);
+    // Two writes in quick succession, each seen.
+    await other.reject([items[1]!.id]);
+    expect((await stet.listItems()).map((i) => i.status)).toEqual(["accepted", "rejected"]);
+    await other.undo(items[1]!.id);
+    expect((await stet.listItems()).map((i) => i.status)).toEqual(["accepted", "pending"]);
+    // Its own writes too, and copies: changing what it got changes nothing kept.
+    const got = await stet.listItems();
+    got[1]!.status = "rejected";
+    expect((await stet.listItems())[1]!.status).toBe("pending");
+    await stet.reject([items[1]!.id]);
+    expect((await other.listItems()).map((i) => i.status)).toEqual(["accepted", "rejected"]);
+  });
+});

@@ -236,6 +236,7 @@ export class Store {
     }, this.timing.heartbeat);
     beat.unref();
     this.session = new Map();
+    this.checked = new Set();
     this.token = token;
     this.wrote = false;
     try {
@@ -244,6 +245,15 @@ export class Store {
     } finally {
       // One signal per operation that changed records, while the lock is still held.
       if (this.wrote) await this.signalChange();
+      // What this operation read and wrote is what is on disk now: nobody else could write while it
+      // held the lock. Kept for the next operation (it would read every record again otherwise).
+      const session = this.session;
+      if (session?.size && (await readJson<{ token?: string }>(this.lockPath).catch(() => null))?.token === token) {
+        for (const [kind, records] of session) {
+          const key = await this.diskKey(kind);
+          if (key !== null) this.shared.set(kind, { key, records });
+        }
+      }
       this.session = null;
       this.token = null;
       clearInterval(beat);
@@ -376,7 +386,7 @@ export class Store {
   private async getOne<T>(kind: Kind, id: string): Promise<T | null> {
     // Ids come from agents (MCP arguments): never let one name a path.
     if (!SAFE_ID.test(id)) return null;
-    const c = this.cached(kind);
+    const c = this.cached(kind) ?? (await this.keptForSession(kind));
     if (c) return c.has(id) ? structuredClone(c.get(id) as T) : null;
     const file = join(this.dir(kind), `${id}.json`);
     let v: T | null;
@@ -391,8 +401,50 @@ export class Store {
     return upgrade(kind, v);
   }
 
+  /**
+   * Records read before, kept between operations while the store doesn't change: the panel
+   * reloads after every decision, and each reload read every record of the history (1,200 items:
+   * 70 ms). Keyed by what changes with every write: the kind's folder's times (each record is
+   * written by renaming a new file into it) and the store's `changed` stamp.
+   */
+  private shared = new Map<Kind, { key: string; records: Map<string, unknown> }>();
+
+  private async diskKey(kind: Kind): Promise<string | null> {
+    try {
+      const [dir, changed] = await Promise.all([stat(this.dir(kind), { bigint: true }), readFile(join(this.root, CHANGED_FILE), "utf8").catch(() => "")]);
+      return `${dir.mtimeNs}:${dir.ctimeNs}:${changed.trim()}`;
+    } catch {
+      return null; // no folder yet
+    }
+  }
+
+  /**
+   * In an operation holding the lock: the records kept from before, if they are still what is on
+   * disk (checked once per operation and kind), as the operation's own. Updating a group of 1,200
+   * changes read each of them from disk.
+   */
+  private async keptForSession(kind: Kind): Promise<Map<string, unknown> | null> {
+    if (lockContext.getStore() !== this || !this.session || this.checked.has(kind)) return null;
+    this.checked.add(kind);
+    const kept = this.shared.get(kind);
+    if (!kept || kept.key !== (await this.diskKey(kind))) return null;
+    // Another call may have read them meanwhile.
+    if (!this.session.has(kind)) this.session.set(kind, kept.records);
+    return this.session.get(kind)!;
+  }
+
+  /** Kinds `keptForSession` checked in this operation. */
+  private checked = new Set<Kind>();
+
   private async list<T>(kind: Kind): Promise<T[]> {
     let records = this.cached(kind) as Map<string, T> | null;
+    // Taken before reading: a write while reading changes it, so the next read reads again.
+    const key = records ? null : await this.diskKey(kind);
+    const kept = key !== null ? this.shared.get(kind) : undefined;
+    if (!records && kept?.key === key) {
+      records = kept.records as Map<string, T>;
+      if (lockContext.getStore() === this && this.session) this.session.set(kind, records);
+    }
     if (!records) {
       records = new Map();
       let names: string[] = [];
@@ -419,6 +471,7 @@ export class Store {
         for (const v of batch) if (v) records.set((v as any).id, upgrade(kind, v));
       }
       if (lockContext.getStore() === this && this.session) this.session.set(kind, records);
+      if (key !== null) this.shared.set(kind, { key, records });
     }
     return [...records.values()].map((v) => structuredClone(v)).sort((a, b) => byId(String((a as any).id), String((b as any).id)));
   }
@@ -429,6 +482,7 @@ export class Store {
     // Stores made before a kind existed (notes) get its folder on first write.
     if (kind === "notes") await mkdir(this.dir(kind), { recursive: true });
     await writeJsonAtomic(join(this.dir(kind), `${v.id}.json`), v);
+    this.shared.delete(kind);
     this.cached(kind)?.set(v.id, structuredClone(v));
     if (kind === "items") this.itemsView = null;
     this.wrote = true;
@@ -466,7 +520,8 @@ export class Store {
    * changes into one, removing a group).
    */
   private async signalChange() {
-    await writeFile(join(this.root, CHANGED_FILE), `${Date.now()}\n`).catch(() => undefined);
+    // Different at every write, also two in one millisecond: readers key their records on it.
+    await writeFile(join(this.root, CHANGED_FILE), `${Date.now()} ${randomUUID()}\n`).catch(() => undefined);
   }
 
   getAgent = (id: string) => this.getOne<Agent>("agents", id);
@@ -487,6 +542,7 @@ export class Store {
   deleteGroup = async (id: string) => {
     await this.fence("removing a group");
     await rm(join(this.dir("groups"), `${id}.json`), { force: true });
+    this.shared.delete("groups");
     this.cached("groups")?.delete(id);
     this.wrote = true;
   };

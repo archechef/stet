@@ -13,6 +13,13 @@ Faster, from a performance review (a 6-page paper, previews in Podman):
 - **Accepting changes in many files is faster** with a commit: one `git status` and one `git ls-tree` for all files, instead of one each per file (25 files: about 56% less time).
 - **Rejecting or previewing a change reads only its linked changes,** not every change in the history; with 1,200 recorded changes a reject read all of them.
 - **VS Code accepts without checking twice** when the files involved have no unsaved edits.
+- **Long histories decide and reload faster:** Stet keeps the store's records between operations while nothing changes them (it checks the folders' times and the store's `changed` stamp), so an operation no longer reads every record from disk. With 1,200 changes: the panel's reload 70 ms to 11 ms, an accept 170 ms to 38 ms, a reject 77 ms to 4 ms, VS Code's check before an accept 74 ms to 4 ms. Locating changes next to accepted ones no longer compares each with all the others, and no longer searches the whole file for each change's context where its place is clear.
+- **VS Code's hovers, CodeLens and inlay hints** no longer write out every change of the file to see whether it changed.
+
+Fixes, from randomised rounds (accepting, rejecting and undoing in random order on generated papers):
+- **Two paragraphs added at one place keep their order when the later one is accepted first,** also when a change in the sentence before (a label renamed) was accepted too; the earlier one landed after the later one.
+- **Undoing two changes added at one place and accepted together** was refused (“no longer as accepted”): Stet rebuilt their text the other way round.
+- **A change right after an accepted insertion and deletion at one place is found:** they looked like an overlap, and the change couldn't be located.
 
 Fixes, from two maintainer reviews:
 - **Finishing a review commits only the files it names.** Git read file names as patterns, so committing `draft[1].tex` took `draft1.tex` along. Stet now has git read every path literally.
@@ -33,6 +40,7 @@ Fixes, from two maintainer reviews:
 - **`stet list --agent` refuses a name that doesn't exist,** where it said "No items."
 
 For maintainers:
+- **Randomised rounds** (`packages/core/test/fuzz.ts`): generated papers and agent edits, with what accepting, rejecting and undoing in any order must give. `npm run test:perf` runs 60 seeds (`FUZZ_N`, `FUZZ_START`, `FUZZ_SEED` choose); every test run runs six and the seeds that found bugs.
 - **The release script's `set` is all or nothing:** a failed npm step puts every file back, and `check` reads the lock file's versions too.
 - **The release workflow publishes to GitHub, the Marketplace and Open VSX in separate jobs** from one tested build, so one failing holds back none of the others and can be re-run alone.
 - **The integration test** refuses an unknown `STET_IT_ONLY` value, and finds VS Code on macOS through a linked `code`.

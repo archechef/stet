@@ -34,13 +34,27 @@ export class Locator {
 
   constructor(private host: Host) {}
 
+  /**
+   * Each file's changes and their signature, per snapshot (its list of items is a new array at
+   * every reload): every hover, CodeLens and inlay hint asked, and wrote 1,200 changes out as
+   * JSON for it.
+   */
+  private files = new WeakMap<readonly Item[], Map<string, { inFile: Item[]; sig: string }>>();
+
   locate(doc: vscode.TextDocument): Promise<Located[]> {
     const key = doc.uri.toString();
     const p = this.host.projectFor(doc.uri);
     const rel = p?.relPath(doc.uri);
     // Locating a change depends on it and on the changes accepted before it in the same file.
-    const inFile = p && rel ? p.snapshot.items.filter((i) => i.kind === "modify" && i.file === rel) : [];
-    const sig = JSON.stringify(inFile);
+    let byFile = p && this.files.get(p.snapshot.items);
+    if (p && !byFile) this.files.set(p.snapshot.items, (byFile = new Map()));
+    let entry = rel ? byFile?.get(rel) : undefined;
+    if (p && rel && !entry) {
+      const list = p.snapshot.items.filter((i) => i.kind === "modify" && i.file === rel);
+      byFile!.set(rel, (entry = { inFile: list, sig: JSON.stringify(list) }));
+    }
+    const inFile = entry?.inFile ?? [];
+    const sig = entry?.sig ?? "[]";
     const hit = this.cache.get(key);
     if (hit && hit.version === doc.version && hit.sig === sig) return hit.located;
     const located = p ? this.compute(doc, p, inFile.filter(isLiveItem)) : Promise.resolve([]);

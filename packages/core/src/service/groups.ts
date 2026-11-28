@@ -126,11 +126,18 @@ export class GroupOps {
   /** Recompute group states after status changes; emits group_broken once per group. */
   async updateGroups(changed: Item[]) {
     const gids = new Set(changed.flatMap((i) => i.groups));
+    /** Large groups' members, read only: getting each as a copy took longer than the decision. */
+    let all: Promise<Map<string, Item>> | null = null;
+    const member = async (id: string): Promise<Item | null> => {
+      all ??= this.stet.store.itemsReadOnly().then((list) => new Map(list.map((i) => [i.id, i])));
+      return (await all).get(id) ?? null;
+    };
     for (const gid of gids) {
       const g = await this.stet.store.getGroup(gid);
       if (!g) continue;
       // Superseded members have been replaced by newer versions; they no longer count.
-      const members = (await Promise.all(g.items.map((i) => this.stet.store.getItem(i)))).filter((x): x is Item => !!x && x.status !== "superseded");
+      const get = (id: string) => (g.items.length > 50 ? member(id) : this.stet.store.getItem(id));
+      const members = (await Promise.all(g.items.map(get))).filter((x): x is Item => !!x && x.status !== "superseded");
       if (!members.length) continue;
       const statuses = members.map((m) => m.status);
       let state: Group["state"] = statuses.every((s) => !isLive(s)) ? "resolved" : "open";
