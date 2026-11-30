@@ -8,6 +8,7 @@ Fixes, from a bug report (an accepted deletion lost):
 - **A change your text has already is not made twice.** An agent that proposed again what you had accepted since (a proof put in another place, a clause), from its older base, had it inserted a second time in its workspace at the sync, and pending for you. It is now stale: "the reviewer's text has this change already".
 - **A sentence deleted and inserted again after an align keeps its place.** Turning a display into an align split the sentence after it into a deletion and an insertion; the insertion was taken as already made and went stale, the two were no longer linked, and accepting the rest dropped the sentence.
 - **A change rewriting one accepted since its base names it** when it goes stale ("changes text that 123.1 changed, accepted after this change's base"), where it said "the surrounding text changed".
+- **The same fix from two agents is shown once in the editor.** When two agents proposed the same change at one place ("layed" to "laid"), its new text was shown twice ("laidlaid"). Both changes are still in the hover and the panel; accepting one makes the other stale.
 
 ## 0.21.0 — 2026-11-28
 

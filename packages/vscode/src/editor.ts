@@ -179,6 +179,22 @@ function marks(
 }
 
 /**
+ * The same new text at the same place once: two agents proposing the same fix showed it twice
+ * ("laidlaid"). Both changes stay in the hover, the CodeLens and the panel.
+ */
+function first(seen: Set<string>, i: { at: vscode.Position; text: string }): boolean {
+  const key = `${i.at.line}:${i.at.character}\0${i.text}`;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}
+
+export function once<T extends { at: vscode.Position; text: string }>(list: T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((i) => first(seen, i));
+}
+
+/**
  * The area a change's hover answers to: the change plus the word before and after it (up to 30
  * characters each), so a short change, or an insertion that takes no room, is easy to hit.
  */
@@ -280,9 +296,10 @@ export class EditorIntegration
       this.inserted,
       usesHints(ed.document.uri)
         ? []
-        : all.flatMap((m) =>
-            m.inserted.map((i) => ({ range: new vscode.Range(i.at, i.at), renderOptions: { after: { contentText: ghostText(i.text, max) } } })),
-          ),
+        : once(all.flatMap((m) => m.inserted)).map((i) => ({
+            range: new vscode.Range(i.at, i.at),
+            renderOptions: { after: { contentText: ghostText(i.text, max) } },
+          })),
     );
     const notes = this.moveNotes(ed.document, located);
     const deco = (n: (typeof notes)[number]) => ({ range: new vscode.Range(n.at, n.at), renderOptions: { after: { contentText: n.text } } });
@@ -313,10 +330,11 @@ export class EditorIntegration
     const max = inlineMax(doc.uri);
     const hints: vscode.InlayHint[] = [];
     const project = this.host.projectFor(doc.uri);
+    const shown = new Set<string>();
     for (const { item, range: span } of await this.locator.locate(doc)) {
       if (!item.newText || item.move || !range.intersection(span)) continue;
       for (const ins of marks(doc, item, span, project).inserted) {
-        if (!range.contains(ins.at)) continue;
+        if (!range.contains(ins.at) || !first(shown, ins)) continue;
         // Kind "parameter": its colour can be set apart from other hints (Stet: Highlight proposed text).
         const hint = new vscode.InlayHint(ins.at, ghostText(ins.text, max), vscode.InlayHintKind.Parameter);
         // The tooltip is the change's full hover (actions, PDF preview), made when it's hovered.
