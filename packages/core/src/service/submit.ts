@@ -1,5 +1,5 @@
 /** Submit and sync (§7.2, §7.6, §6.3, §6.4): an agent's work made into changes, and replayed onto the review base. */
-import { captureContext, chainInsertions } from "../anchor.js";
+import { alreadyMade, captureContext, chainInsertions } from "../anchor.js";
 import { applyItems, overlaps } from "../apply.js";
 import type { StetConfig } from "../config.js";
 import { StetError } from "../errors.js";
@@ -48,6 +48,9 @@ export function unlinkedWarning(title: string, linked: string[][]): string {
     `group them again with stet_group, kind "linked", and a "reason" saying why (the reviewer sees it).`
   );
 }
+
+/** Why a change the reviewer's text already has is stale (`alreadyMade`). */
+export const ALREADY_MADE = "the reviewer's text has this change already (accepted with an earlier change, or made by them)";
 
 /** Above these, a submit is said to be very large (not refused). */
 export const LARGE_SUBMIT = { items: 1000, files: 200 };
@@ -606,12 +609,37 @@ export class Submission {
         throw new StetError([refused, ...notes.map((d) => describeNote(d))].join("\n"));
       }
       const base = await this.stet.baseOps.ensureBase();
-      const live = (await this.stet.store.items()).filter((i) => i.agent === agentId && isLive(i.status));
+      const all = (await this.stet.store.items()).filter((i) => i.agent === agentId && isLive(i.status));
+      // Changes the reviewer's text has already, from an older base: made again, they put a
+      // passage in twice (bug report 2026-11-30).
+      const made = new Set<Item>();
+      for (const it of all) {
+        if (it.kind !== "modify" || it.baseCommit === base) continue;
+        const ref = await this.stet.refText(it);
+        const now = (await this.stet.textAt(base, it.file))?.text;
+        if (ref !== undefined && now !== undefined && alreadyMade(it, now, ref)) made.add(it);
+      }
+      const live = all.filter((i) => !made.has(i));
       const res = await applyItems(live, this.stet.treeView(base), { refText: this.stet.refText, neighbours: this.stet.neighbours });
       const stale: Item[] = [];
       const baseTexts = new Map<string, string>();
+      for (const item of made) {
+        await this.markStale(item, ALREADY_MADE, { againstRev: base });
+        stale.push(item);
+      }
+      // A change made from an older base over text accepted since: say which, as "the surrounding
+      // text changed" hid that the agent had rewritten its own accepted change (bug report 2026-11-30).
+      const accepted = res.failed.length ? (await this.stet.store.itemsReadOnly()).filter((i) => i.status === "accepted" && i.kind === "modify") : [];
       for (const { item, reason } of res.failed) {
-        await this.markStale(item, reason, { againstRev: base });
+        const over = accepted
+          .filter((a) => a.baseCommit === item.baseCommit && a.file === item.file && a.range.start <= item.range.end && item.range.start <= a.range.end)
+          .map((a) => a.id)
+          .sort(compareItemIds);
+        const why =
+          item.kind === "modify" && item.baseCommit !== base && over.length
+            ? `it changes text that ${over.join(", ")} changed, accepted after this change's base: sync, and propose it again against the current text`
+            : reason;
+        await this.markStale(item, why, { againstRev: base });
         stale.push(item);
       }
       for (const { item, span } of res.applied) {

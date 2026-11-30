@@ -215,3 +215,45 @@ describe("the effects of a language's own files are its profile's (core profile 
     expect(of("README.md", cfg)).toBeNull();
   });
 });
+
+describe("a change in a line you reworded (bug report 2026-11-30)", () => {
+  const THM = [
+    "\\begin{lemma}\\label{lem:search}",
+    "  Assume \\cref{thm:contraction}. If a language has an encoding, then it can be searched.",
+    "\\end{lemma}",
+    "",
+    "\\begin{theorem}[Constant modulus]\\label{thm:ring-const}",
+    "  Assume \\cref{thm:contraction}. Fix a prime $q$, a rank $L\\ge1$, and a distribution $\\chi_e$ on $\\ZZ_q$ that is neither uniform nor constant. Then the attack runs in time $T$.",
+    "\\end{theorem}",
+    "",
+  ].join("\n");
+  const REWORDED = THM.replace("Fix a prime $q$, a rank $L\\ge1$, and a distribution", "Fix a constant $L\\ge1$ and prime $q$ as well as a distribution");
+
+  async function proposed() {
+    const { stet, repo } = await setup({ "main.tex": THM });
+    const { worktree: wt } = await stet.newAgent("a");
+    // The second one only: the lemma keeps its assumption.
+    write(wt, "main.tex", THM.replace("  Assume \\cref{thm:contraction}. Fix", "  Fix"));
+    const { items } = await stet.submit("a", { title: "t" });
+    expect(items.map((i) => i.oldText)).toEqual(["Assume \\cref{thm:contraction}. "]);
+    return { stet, repo, id: items[0]!.id };
+  }
+
+  it("deletes the words before a sentence you reworded, and keeps your wording", async () => {
+    const { stet, repo, id } = await proposed();
+    write(repo, "main.tex", REWORDED);
+    await stet.accept([id], { commit: false });
+    expect(read(repo, "main.tex")).toBe(REWORDED.replace("  Assume \\cref{thm:contraction}. Fix a constant", "  Fix a constant"));
+  });
+
+  it("checks the same against your unsaved text", async () => {
+    const { stet, id } = await proposed();
+    await expect(stet.checkAccept([id], { unsaved: { "main.tex": REWORDED } })).resolves.toBeUndefined();
+  });
+
+  it("still says it can't be located when you edited its own words", async () => {
+    const { stet, repo, id } = await proposed();
+    write(repo, "main.tex", REWORDED.replace("  Assume \\cref{thm:contraction}. Fix a constant", "  Assuming \\cref{thm:contraction}, fix a constant"));
+    await expect(stet.accept([id], { commit: false })).rejects.toThrow(/Nothing was applied/);
+  });
+});

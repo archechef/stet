@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Fixes, from a bug report (an accepted deletion lost):
+- **A change in a line you reworded is found.** Accepting a deletion at the start of a sentence whose rest you had reworded failed with "can't be located", and the change went stale at the agent's next sync, though its words and the text before them were unchanged. Stet compared changed lines only as a whole; it now compares them character by character.
+- **A Review file saved from text without its changes is refused.** Saved from an editor still on an older version (before a round arrived), every change of the round became "your wording", equal to your own text, and accepting the round changed nothing. A save that puts your own text back for a change now changes nothing and says so; reject the change instead.
+- **A change your text has already is not made twice.** An agent that proposed again what you had accepted since (a proof put in another place, a clause), from its older base, had it inserted a second time in its workspace at the sync, and pending for you. It is now stale: "the reviewer's text has this change already".
+- **A sentence deleted and inserted again after an align keeps its place.** Turning a display into an align split the sentence after it into a deletion and an insertion; the insertion was taken as already made and went stale, the two were no longer linked, and accepting the rest dropped the sentence.
+- **A change rewriting one accepted since its base names it** when it goes stale ("changes text that 123.1 changed, accepted after this change's base"), where it said "the surrounding text changed".
+
 ## 0.21.0 — 2026-11-28
 
 New:

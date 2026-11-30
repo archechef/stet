@@ -1,5 +1,5 @@
 /** Relocating an item in changed text (spec §8). */
-import { diffLines } from "diff";
+import { diffChars, diffLines } from "diff";
 import { allIndexesOf, similarity } from "./text.js";
 
 export interface Anchorable {
@@ -18,6 +18,8 @@ export interface Span {
 export const CONTEXT_CHARS = 80;
 const FUZZY_THRESHOLD = 0.8;
 const FUZZY_MARGIN = 0.05;
+/** A passage this long, added twice, is the same addition (`alreadyMade`). */
+const ADDED_CHARS = 40;
 
 export function captureContext(text: string, start: number, end: number): { before: string; after: string } {
   return { before: text.slice(Math.max(0, start - CONTEXT_CHARS), start), after: text.slice(end, end + CONTEXT_CHARS) };
@@ -113,7 +115,7 @@ export function chainInsertions(
 
 /**
  * Map an offset from `ref` to `target` through a line diff.
- * Returns null when the offset lies inside a changed region.
+ * Inside changed lines, through a character diff of them; null where the offset itself changed.
  */
 type Mapper = ((offset: number, isEnd: boolean) => number | null) & {
   /** Whether [start, end) of the target lies in text unchanged from the reference (somewhere). */
@@ -136,13 +138,29 @@ function makeMapper(ref: string, target: string): Mapper {
   return map;
 }
 
-function buildMapper(ref: string, target: string): Mapper {
-  // Unchanged stretches, in order; everything between them changed.
-  const equal: { refStart: number; refEnd: number; tgtStart: number }[] = [];
+/** Unchanged stretches between two texts, in order; everything between them changed. */
+type Stretch = { refStart: number; refEnd: number; tgtStart: number };
+
+/** The stretch of `equal` holding `offset` (ends inclusive for range ends), mapped; null if none. */
+function inStretches(equal: Stretch[], offset: number, isEnd: boolean): number | null {
+  let lo = 0;
+  let hi = equal.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const s = equal[mid]!;
+    if (isEnd ? offset <= s.refStart : offset < s.refStart) hi = mid - 1;
+    else if (isEnd ? offset > s.refEnd : offset >= s.refEnd) lo = mid + 1;
+    else return s.tgtStart + (offset - s.refStart);
+  }
+  return null;
+}
+
+/** The unchanged stretches of a diff. */
+function stretches(changes: { value: string; added?: boolean; removed?: boolean }[]): Stretch[] {
+  const equal: Stretch[] = [];
   let r = 0;
   let t = 0;
-  let lastEqual = true;
-  for (const ch of diffLines(ref, target)) {
+  for (const ch of changes) {
     const len = ch.value.length;
     if (ch.added) t += len;
     else if (ch.removed) r += len;
@@ -151,23 +169,59 @@ function buildMapper(ref: string, target: string): Mapper {
       r += len;
       t += len;
     }
-    lastEqual = !ch.added && !ch.removed;
   }
-  const map = (offset: number, isEnd: boolean) => {
-    // Binary search for the stretch containing the offset (ends are inclusive for range ends).
-    let lo = 0;
-    let hi = equal.length - 1;
-    while (lo <= hi) {
+  return equal;
+}
+
+/**
+ * Changed lines larger than this are not compared character by character: a section rewritten
+ * as a whole has nothing of the change's to find, and a character diff of it is slow.
+ */
+const HUNK_CHARS = 20_000;
+const HUNK_EDITS = 4_000;
+
+function buildMapper(ref: string, target: string): Mapper {
+  const lines = diffLines(ref, target);
+  const equal = stretches(lines);
+  const lastEqual = !lines.length || (!lines.at(-1)!.added && !lines.at(-1)!.removed);
+  // The changed lines between two unchanged stretches, compared character by character when an
+  // offset falls in them (once each). A change in a line you edited elsewhere, a word deleted
+  // before a sentence you reworded, kept its place only through its context, and with enough of
+  // that rewritten it could not be located.
+  const hunks = new Map<number, Stretch[] | null>();
+  const inHunk = (offset: number, isEnd: boolean): number | null => {
+    // The unchanged stretches around it: the last one ending at or before it, and the next one.
+    let k = -1;
+    for (let lo = 0, hi = equal.length - 1; lo <= hi; ) {
       const mid = (lo + hi) >> 1;
-      const s = equal[mid]!;
-      if (isEnd ? offset <= s.refStart : offset < s.refStart) hi = mid - 1;
-      else if (isEnd ? offset > s.refEnd : offset >= s.refEnd) lo = mid + 1;
-      else return s.tgtStart + (offset - s.refStart);
+      if (equal[mid]!.refEnd <= offset) {
+        k = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
     }
+    const prev = equal[k];
+    const next = equal[k + 1];
+    const r0 = prev?.refEnd ?? 0;
+    const t0 = prev ? prev.tgtStart + (prev.refEnd - prev.refStart) : 0;
+    const r1 = next?.refStart ?? ref.length;
+    const t1 = next?.tgtStart ?? target.length;
+    if (offset < r0 || offset > r1 || r1 - r0 > HUNK_CHARS || t1 - t0 > HUNK_CHARS) return null;
+    if (!hunks.has(k)) {
+      const d = diffChars(ref.slice(r0, r1), target.slice(t0, t1), { maxEditLength: HUNK_EDITS });
+      hunks.set(k, d ? stretches(d) : null);
+    }
+    const inner = hunks.get(k);
+    const at = inner ? inStretches(inner, offset - r0, isEnd) : null;
+    return at === null ? null : t0 + at;
+  };
+  const map = (offset: number, isEnd: boolean) => {
+    const at = inStretches(equal, offset, isEnd);
+    if (at !== null) return at;
     // Offset at the very end of the text.
     if (offset === ref.length && isEnd !== undefined && lastEqual) return target.length;
-    return null;
+    return inHunk(offset, isEnd);
   };
+  // Line-level only: text in a changed line is not "unchanged" for telling occurrences apart.
   const unchanged = (start: number, end: number) => equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart));
   return Object.assign(map, { unchanged });
 }
@@ -180,7 +234,33 @@ function buildMapper(ref: string, target: string): Mapper {
  */
 export function anchor(item: Anchorable, target: string, ref?: string): Span | null {
   const span = findOldText(item, target, ref);
-  return span && item.newText !== undefined && insideNewText(item.oldText, item.newText, target, span) ? null : span;
+  if (!span || item.newText === undefined || !insideNewText(item.oldText, item.newText, target, span)) return span;
+  // The change's own reference looked the same: its new text is the text next to it there too (a
+  // sentence deleted and inserted again after a display turned into an align). Not made yet: taken
+  // as made, it went stale, and accepting the deletion alone dropped the sentence (bug report
+  // 2026-11-30).
+  return ref !== undefined && ref.slice(item.range.start, item.range.end) === item.oldText && insideNewText(item.oldText, item.newText, ref, item.range)
+    ? span
+    : null;
+}
+
+/**
+ * Whether `target` already has the change made at its place: the item's new text, with the text
+ * around it as the change would leave it (`ref` with the change made). An agent whose workspace was
+ * behind proposed again what the reviewer had accepted since (a proof, a clause), and syncing
+ * inserted it a second time (bug report 2026-11-30). Also a passage of its own (`ADDED_CHARS` or
+ * more) that `target` gained since `ref`, wherever it went: a proof the agent put in another place
+ * than the one accepted. False for a deletion: its result has no text of its own to find.
+ */
+export function alreadyMade(item: Anchorable & { newText: string }, target: string, ref: string): boolean {
+  const { start, end } = item.range;
+  const added = item.newText.trim();
+  if (!added || !target.includes(added) || ref.slice(start, end) !== item.oldText) return false;
+  if (added.length >= ADDED_CHARS && !ref.includes(added)) return true;
+  if (!target.includes(item.newText)) return false;
+  const made = ref.slice(0, start) + item.newText + ref.slice(end);
+  const range = { start, end: start + item.newText.length };
+  return findOldText({ oldText: item.newText, range, context: captureContext(made, range.start, range.end) }, target, made) !== null;
 }
 
 /**

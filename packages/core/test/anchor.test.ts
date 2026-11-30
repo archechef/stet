@@ -92,3 +92,31 @@ describe("anchor", () => {
     expect(anchor(empty, "Now some text.\n", "")).toEqual({ start: 15, end: 15 });
   });
 });
+
+describe("an insertion that repeats the text before it (bug report 2026-11-30)", () => {
+  // A display turned into an align: the sentence after it deleted with the display, and inserted
+  // again after the align. Where it is inserted, the sentence still ends right before.
+  const S = "because the exponents differ. Hence the claim gives\n  ";
+  const ref = `we get\n  \\[\n    a=b,\n  \\]\n  ${S}\\begin{align*}\n    x&=y\n  \\end{align*}\nDone.\n`;
+  const start = ref.indexOf("\\begin{align*}");
+  const item = {
+    oldText: "",
+    newText: `  ${S}`,
+    range: { start, end: start },
+    context: { before: ref.slice(start - 80, start), after: ref.slice(start, start + 80) },
+  };
+
+  it("is located, also in a text changed elsewhere", () => {
+    expect(anchor(item, ref, ref)).toEqual({ start, end: start });
+    const target = `Intro.\n\n${ref}`;
+    expect(anchor(item, target, ref)).toEqual({ start: start + 8, end: start + 8 });
+  });
+
+  it("is still taken as made when the text is there and the reference didn't have it", () => {
+    const made = ref.slice(0, start) + `  ${S}` + ref.slice(start);
+    const other = { ...item, newText: "  Therefore it holds.\n  " };
+    const target = ref.slice(0, start) + "  Therefore it holds.\n  " + ref.slice(start);
+    expect(anchor(other, target, ref)).toBeNull();
+    expect(made).toContain(S + "  " + S);
+  });
+});

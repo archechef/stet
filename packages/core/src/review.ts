@@ -18,8 +18,8 @@ export interface ReviewChange {
 
 export interface ReviewDocument {
   content: string;
-  /** Where each change's text is in `content`, in order. */
-  regions: { id: string; start: number; end: number }[];
+  /** Where each change's text is in `content`, in order, and the reviewer's text it replaces (`old`). */
+  regions: { id: string; start: number; end: number; old?: string }[];
   /** Changes left out because they overlap one shown before them (another agent's, say). */
   skipped: string[];
 }
@@ -39,7 +39,7 @@ export function reviewDocument(text: string, changes: ReviewChange[]): ReviewDoc
   const regions: ReviewDocument["regions"] = [];
   for (const c of kept) {
     content += text.slice(pos, c.start);
-    regions.push({ id: c.id, start: content.length, end: content.length + c.text.length });
+    regions.push({ id: c.id, start: content.length, end: content.length + c.text.length, old: text.slice(c.start, c.end) });
     content += c.text;
     pos = c.end;
   }
@@ -172,6 +172,27 @@ export function mapReviewEdits(doc: ReviewDocument, edited: string): { texts: Ma
     const end = regions[k + 1]?.start === r.end ? where(r.end).first : where(r.end).last;
     texts.set(r.id, edited.slice(start, Math.max(start, end)));
   });
+  // Changes put back as the reviewer's file has them: the edit undoes them. A review document
+  // saved from text without the changes (an editor left on an older version of it) did that to a
+  // whole round, and accepting it then applied nothing, as "your wording" (bug report 2026-11-30).
+  // Changes next to each other count together: text typed where one ends goes to the next.
+  const undone: string[] = [];
+  for (let k = 0; k < doc.regions.length; ) {
+    let j = k;
+    while (j + 1 < doc.regions.length && doc.regions[j + 1]!.start === doc.regions[j]!.end) j++;
+    const run = doc.regions.slice(k, j + 1);
+    const shown = doc.content.slice(run[0]!.start, run.at(-1)!.end);
+    const old = run.map((r) => r.old).join("");
+    const now = run.map((r) => texts.get(r.id) ?? "").join("");
+    if (run.every((r) => r.old !== undefined) && now === old && now !== shown) undone.push(...run.map((r) => r.id));
+    k = j + 1;
+  }
+  if (undone.length)
+    return {
+      error:
+        `Your edits put back your own text for ${undone.join(", ")}, as if ${undone.length > 1 ? "they were" : "it was"} never proposed; nothing was saved. ` +
+        "If this review is older than its changes, close it and open it again. To keep your text, reject the change instead.",
+    };
   const grown = new Map<string, Growth>();
   regions.forEach((r, k) => {
     const o = doc.regions[k]!;

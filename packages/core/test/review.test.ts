@@ -188,3 +188,33 @@ describe("rewording a change as a whole in the Review file (test report v0.16, B
     expect((await stet.getItem(items[0]!.id))!.draft).toBeUndefined();
   });
 });
+
+describe("a review saved from text without its changes (bug report 2026-11-30)", () => {
+  // Round 96: a heading rewritten, and the `\smallskip` after a statement deleted next to its
+  // line break turned into `\end{informal}`.
+  const SRC = "\\smallskip\n\\noindent\\textbf{Theorem (informal).}\nIn a group, it holds.\\smallskip\n\nSince addition is cheap.";
+  const where = (s: string) => SRC.indexOf(s);
+  const doc = reviewDocument(SRC, [
+    { id: "96.2", start: 0, end: where("\nIn a group"), text: "\\begin{informal}{Theorem}" },
+    { id: "96.3", start: where("\\smallskip\n\nSince"), end: where("\\smallskip\n\nSince") + 10, text: "" },
+    { id: "96.4", start: where("\\smallskip\n\nSince") + 10, end: where("\\smallskip\n\nSince") + 11, text: "\\end{informal}\n" },
+  ]);
+
+  it("is refused: it would make each change your own text again", () => {
+    expect(doc.content).toBe("\\begin{informal}{Theorem}\nIn a group, it holds.\\end{informal}\n\nSince addition is cheap.");
+    const r = mapReviewEdits(doc, SRC);
+    expect(r).toEqual({ error: expect.stringMatching(/put back your own text for 96\.2, 96\.3, 96\.4.*nothing was saved/s) });
+  });
+
+  it("also when only one of them, or two next to each other, are put back", () => {
+    expect(mapReviewEdits(doc, doc.content.replace("\\begin{informal}{Theorem}", "\\smallskip\n\\noindent\\textbf{Theorem (informal).}"))).toHaveProperty(
+      "error",
+    );
+    expect(mapReviewEdits(doc, doc.content.replace("\\end{informal}\n", "\\smallskip\n"))).toEqual({ error: expect.stringMatching(/96\.3, 96\.4/) });
+  });
+
+  it("keeps your own wording of them", () => {
+    const r = mapReviewEdits(doc, doc.content.replace("{Theorem}", "{Theorem 2}")) as { texts: Map<string, string> };
+    expect(r.texts.get("96.2")).toBe("\\begin{informal}{Theorem 2}");
+  });
+});
