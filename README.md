@@ -100,7 +100,7 @@ stet commit -m "Polish the introduction"   # commits the files whole, your own e
 
 ## Status
 
-Version 0.21.0. Milestones M1–M3 and M5 are done:
+Version 0.21.1. Milestones M1–M3 and M5 are done:
 - **M1:** core library and CLI.
 - **M2:** MCP server and guardrails.
 - **M3:** VS Code extension.
@@ -109,7 +109,7 @@ Version 0.21.0. Milestones M1–M3 and M5 are done:
 **Tested:**
 - live with the Claude desktop app;
 - hands-on in VS Code;
-- by about 790 automated tests, which CI runs on Windows, macOS and Linux with Node.js 22, 24 and 26, and the VS Code integration test (151 checks in real VS Code, run by hand).
+- by about 800 automated tests, which CI runs on Windows, macOS and Linux with Node.js 22, 24 and 26, and the VS Code integration test (151 checks in real VS Code, run by hand).
 
 **Still to do:** live runs with the Claude Code CLI and with Codex ([docs/live-tests.md](docs/live-tests.md)).
 

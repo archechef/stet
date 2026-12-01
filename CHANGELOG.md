@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.21.1 — 2026-12-01
+
+Documentation:
+- **Plainer, illustrated documentation for VS Code readers:** the user guide explains the terms it uses, annotated screenshots show where things are, and a short guide sets up Claude Code in the desktop app.
 
 Fixes, from a bug report (an accepted deletion lost):
 - **A change in a line you reworded is found.** Accepting a deletion at the start of a sentence whose rest you had reworded failed with "can't be located", and the change went stale at the agent's next sync, though its words and the text before them were unchanged. Stet compared changed lines only as a whole; it now compares them character by character.
