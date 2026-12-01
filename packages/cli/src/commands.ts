@@ -254,7 +254,8 @@ async function watch(cwd: string, opt: Opts, print: (s: string) => void): Promis
   if (!existsSync(inbox)) {
     process.stderr.write(`stet watch: ${inbox} does not exist yet. Lines are written while the agent's Stet tools (MCP server) are connected.\n`);
   }
-  for await (const line of followInbox(inbox, { once: !!opt.once })) {
+  // --once resumes where the last --once stopped: lines written between two runs arrive at the next.
+  for await (const line of followInbox(inbox, { once: !!opt.once, resume: !!opt.once })) {
     print(opt.json ? JSON.stringify(line) : `${line.key}: ${line.text}`);
   }
 }
@@ -369,7 +370,9 @@ export const COMMANDS: Command[] = [
             ? yellow(
                 `! The project has files of several languages (${languages
                   .map(([id, n]) => `${n} ${names[id] ?? id}`)
-                  .join(", ")}); Stet took the one with the most. \`stet init --language <${languages.map(([id]) => id).join("|")}>\` chooses.`,
+                  .join(
+                    ", ",
+                  )}); Stet took ${documentProfile(cfg).name}${languages[0]![1] === languages[1]![1] ? ", one of those with the most (a tie)" : ", the one with the most"}. \`stet init --language <${languages.map(([id]) => id).join("|")}>\` chooses.`,
               ) + "\n"
             : "") +
           (hooks.missing.length

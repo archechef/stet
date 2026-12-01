@@ -91,11 +91,25 @@ export interface PreviewEnv {
   download?: string;
 }
 
+/**
+ * The most output Stet keeps of one program run (stdout and stderr together). It is kept in Stet's
+ * own process (VS Code's, for the extension), which the container's limits don't bound: a program
+ * that writes more is stopped (release readiness 0d3e305).
+ */
+export const MAX_OUTPUT = 256 * 1024 * 1024;
+
 /** Run a program (not isolated: for Podman itself and the like), with an optional timeout. */
-export const runProgram = (cmd: string, args: string[], opts: { input?: string; timeout?: number; cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
+export const runProgram = (
+  cmd: string,
+  args: string[],
+  opts: { input?: string; timeout?: number; cwd?: string; env?: NodeJS.ProcessEnv; maxOutput?: number } = {},
+) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     let stdout = "";
     let stderr = "";
+    let size = 0;
+    let overflow = false;
+    const limit = opts.maxOutput ?? MAX_OUTPUT;
     let child: ReturnType<typeof spawn>;
     try {
       // Its own process group (POSIX), so a timeout also stops what it started (latexmk → TeX).
@@ -118,15 +132,27 @@ export const runProgram = (cmd: string, args: string[], opts: { input?: string; 
       }
     };
     const timer = opts.timeout ? setTimeout(kill, opts.timeout) : undefined;
-    child.stdout!.on("data", (d) => (stdout += d));
-    child.stderr!.on("data", (d) => (stderr += d));
+    /** Kept while under the limit; past it, the program is stopped. */
+    const take = (d: Buffer, add: (t: string) => void) => {
+      if (overflow) return;
+      size += d.length;
+      if (size > limit) {
+        overflow = true;
+        kill();
+        return;
+      }
+      add(d.toString());
+    };
+    child.stdout!.on("data", (d: Buffer) => take(d, (t) => (stdout += t)));
+    child.stderr!.on("data", (d: Buffer) => take(d, (t) => (stderr += t)));
+    const tooMuch = () => (overflow ? `\n${cmd} wrote more than ${Math.round(limit / 1024 / 1024)} MB of output and was stopped.` : "");
     child.on("error", (e) => {
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: stderr + String(e.message) });
+      resolve({ code: -1, stdout, stderr: stderr + String(e.message) + tooMuch() });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? -1, stdout, stderr });
+      resolve({ code: overflow ? -1 : (code ?? -1), stdout, stderr: stderr + tooMuch() });
     });
     if (opts.input !== undefined) child.stdin!.end(opts.input);
     else child.stdin!.end();
@@ -373,6 +399,11 @@ export function openIsolated(env: PreviewEnv, cfg: PreviewConfig, typesetter: Ty
       return null;
     }
     const [o, e] = [Number(m[2]), Number(m[3])];
+    // A length past the limit is never waited for: the session is stopped, and the command runs alone.
+    if (o + e > MAX_OUTPUT) {
+      stop();
+      return null;
+    }
     if (buf.length < nl + 1 + o + e) return null;
     const out = buf.subarray(nl + 1, nl + 1 + o).toString("utf8");
     const err = buf.subarray(nl + 1 + o, nl + 1 + o + e).toString("utf8");
@@ -393,6 +424,7 @@ export function openIsolated(env: PreviewEnv, cfg: PreviewConfig, typesetter: Ty
     }
     child.stdout!.on("data", (d: Buffer) => {
       buf = Buffer.concat([buf, d]);
+      if (buf.length > MAX_OUTPUT + 4096) return stop();
       const r = waiting && answer();
       if (r) {
         const w = waiting!;

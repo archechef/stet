@@ -34,6 +34,21 @@ beforeAll(() => {
   process.env.JJ_EMAIL ??= "test@example.com";
 });
 
+/** Run `fn` with a jj that fails when one of its arguments contains `word`, and is jj otherwise. */
+async function withJj(word: string, fn: () => Promise<void>) {
+  const real = execFileSync("sh", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
+  const bin = mkdtempSync(join(tmpdir(), "stet-jj-"));
+  writeFileSync(join(bin, "jj"), `#!/bin/sh\nfor a in "$@"; do case "$a" in *${word}*) echo "injected" >&2; exit 1;; esac; done\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "jj"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}${delimiter}${path}`;
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = path;
+  }
+}
+
 /** A Stet project made colocated, with the reviewer's own commit on top of `master` (the bookmark left behind). */
 async function project() {
   const { repo } = await setup({ "main.tex": PAPER, "notes.tex": "Notes.\n" });
@@ -162,25 +177,67 @@ describe.runIf(hasJj)("Jujutsu: release readiness follow-up", () => {
     expect(read(repo, "main.tex")).toContain("effective in real use");
   });
 
+  it("notices Stet's commit abandoned right after the accept (release readiness 0d3e305, P1)", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    expect((await stet.accept([item!.id], { commit: true })).committed).toBeTruthy();
+    jj(repo, "abandon", "@-");
+    expect(read(repo, "main.tex")).not.toContain("effective in real use");
+    await stet.store.withLock(() => stet.ensureBase());
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+  });
+
+  it("records a commit of a file with CRLF line ends that git converts (text eol=lf)", async () => {
+    const { repo } = await setup({ ".gitattributes": "*.md text eol=lf\n", "notes.md": "Notes.\n" });
+    jj(repo, "git", "init", "--colocate");
+    write(repo, "paper.md", "# Paper\r\n\r\nThe method is effective in practice.\r\n");
+    jj(repo, "commit", "-m", "paper");
+    const stet = await Stet.open(repo);
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "paper.md", read(wt, "paper.md").replace("effective in practice", "effective in real use"));
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    await stet.accept([item!.id], { commit: false });
+    const r = await stet.commitAcceptedItems();
+    expect(r.commit).toBe(git(repo, "rev-parse", "HEAD"));
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.commit);
+    expect(execFileSync("git", ["cat-file", "blob", "HEAD:paper.md"], { cwd: repo, encoding: "utf8" })).toContain("in real use.\r\n");
+  });
+
+  it("keeps a committed change committed when jj can't say whether its commit is still there", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    const r = await stet.accept([item!.id], { commit: true });
+    jj(repo, "new", "master");
+    await withJj("visible_heads", async () => {
+      await stet.store.withLock(() => stet.ensureBase());
+    });
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.committed);
+    // Answered again, it is still there.
+    await stet.store.withLock(() => stet.ensureBase());
+    expect((await stet.getItem(item!.id))!.status).toBe("accepted");
+  });
+
+  it("puts back an agent's branch that jj deleted with the reviewer's abandoned change", async () => {
+    const { stet, repo } = await project();
+    const { worktree: wt } = await stet.newAgent("a");
+    jj(repo, "abandon", "@-"); // "my notes", which the agent's workspace was made from
+    write(wt, "main.tex", read(wt, "main.tex").replace("effective in practice", "effective in real use"));
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    expect(item!.newText).toContain("real use");
+    expect(git(repo, "rev-parse", "--abbrev-ref", "refs/heads/stet/a")).toBe("stet/a");
+    await expect(stet.sync("a")).resolves.toBeDefined();
+  });
+
   it("records the commit when the working copy's description can't be put back", async () => {
     const { stet, repo } = await project();
     const [item] = await proposal(stet, "effective in practice", "effective in real use");
     jj(repo, "describe", "-m", "my work");
-    // A jj that fails at `describe`, and is jj otherwise.
-    const real = execFileSync("sh", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
-    const bin = mkdtempSync(join(tmpdir(), "stet-jj-"));
-    writeFileSync(join(bin, "jj"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = describe ] && { echo "injected" >&2; exit 1; }; done\nexec "${real}" "$@"\n`);
-    chmodSync(join(bin, "jj"), 0o755);
-    const path = process.env.PATH;
-    process.env.PATH = `${bin}${delimiter}${path}`;
-    try {
+    await withJj("describe", async () => {
       const r = await stet.accept([item!.id], { commit: true });
       expect(r.committed).toBe(git(repo, "rev-parse", "HEAD"));
       expect(r.warnings.join("\n")).toMatch(/description couldn't be put back.*jj describe -m "my work"/s);
       expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.committed);
-    } finally {
-      process.env.PATH = path;
-    }
+    });
   });
 
   it("says how to make a bookmark in a new colocated project", async () => {

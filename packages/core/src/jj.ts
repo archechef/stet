@@ -67,7 +67,9 @@ export async function jjParentCount(cwd: string): Promise<number> {
  * then). One the working copy only moved away from, to another stack, is.
  */
 export async function jjVisible(cwd: string, commit: string): Promise<boolean> {
-  const out = await jj(["--ignore-working-copy", "log", "--no-graph", "-r", `${commit} & ::visible_heads()`, "-T", "commit_id"], cwd).catch(() => "");
+  // One jj doesn't know at all is gone; any other failure is thrown, not taken for "gone": that
+  // reopened committed changes (release readiness 0d3e305).
+  const out = await jj(["--ignore-working-copy", "log", "--no-graph", "-r", `present(${commit}) & ::visible_heads()`, "-T", "commit_id"], cwd);
   return out.trim().length > 0;
 }
 

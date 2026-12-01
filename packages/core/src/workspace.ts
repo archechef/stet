@@ -42,6 +42,7 @@ export const WORKSPACE_FILES = [
   ".claude/settings.local.json",
   ".codex/config.toml",
   ".stet/inbox",
+  ".stet/inbox.read",
 ] as const;
 
 export function isWorkspaceFile(path: string): boolean {

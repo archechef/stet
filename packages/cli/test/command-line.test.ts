@@ -1,9 +1,9 @@
 /** The command table: help from it, options checked per command, and runs in the test's own process. */
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { doctor } from "@stet/core";
 import { describe, expect, it } from "vitest";
-import { edit, outsideDir, PAPER, read, renamed, setup, write } from "../../core/test/helpers.js";
+import { edit, git, outsideDir, PAPER, read, renamed, setup, write } from "../../core/test/helpers.js";
 import { COMMANDS } from "../src/commands.js";
 import { EXIT, help, main } from "../src/main.js";
 import { GLOBAL_OPTIONS, OPTIONS } from "../src/options.js";
@@ -192,6 +192,25 @@ describe("agent commands after an update (release readiness follow-up)", () => {
     expect(checks.find((c) => c.name === "stet command")).toMatchObject({ status: "error", message: expect.stringContaining("/gone/node") });
     expect((await stet(repo, "agent", "refresh", "a")).code).toBe(0);
     expect((await s.config()).cli).toEqual({ command: "node", args: ["stet"] });
+  });
+});
+
+describe("agent archive --remove (release readiness 0d3e305, P1)", () => {
+  it("refuses while the agent has commits it did not submit, and keeps everything", async () => {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt, branch } = await s.newAgent("a");
+    edit(wt, "main.tex", "effective in practice", "effective in real use");
+    git(wt, "commit", "-qam", "mine, not submitted");
+    const tip = git(repo, "rev-parse", `refs/heads/${branch}`);
+    const r = await stet(repo, "agent", "archive", "a", "--remove", "--json");
+    expect(r.code).not.toBe(0);
+    expect(`${r.out}${r.err}`).toMatch(/1 commit not submitted/);
+    expect(existsSync(wt)).toBe(true);
+    expect(git(repo, "rev-parse", `refs/heads/${branch}`)).toBe(tip);
+    expect((await s.store.getAgent("a"))!.state).toBe("active");
+    // Asked for explicitly, it goes.
+    expect((await stet(repo, "agent", "archive", "a", "--remove", "--force")).code).toBe(0);
+    expect(existsSync(wt)).toBe(false);
   });
 });
 

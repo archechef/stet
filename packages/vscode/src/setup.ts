@@ -1,7 +1,7 @@
 /** *Set up project*: a folder made a Stet project, with git and an identity for commits if it has none. */
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, gitIdentity, jj, matchesAny, plural, Repo, readLibrary, Stet, usesJj } from "@stet/core";
+import { basename, join } from "node:path";
+import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, foldPath, gitIdentity, jj, matchesAny, plural, Repo, readLibrary, Stet, usesJj } from "@stet/core";
 import * as vscode from "vscode";
 import type { StetExtension } from "./extension.js";
 import type { Project } from "./project.js";
@@ -49,6 +49,24 @@ export class SetupWizard {
       if (open) await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(loc.mainPath), { forceNewWindow: true });
       return;
     }
+    // A folder inside a larger repository: Stet works on the whole repository (its store, the
+    // agents' workspaces with every file of it). Said, with a way out, before anything changes:
+    // the parent was set up while the messages named the folder (release readiness 0d3e305).
+    const root = loc && foldPath(loc.mainPath) !== foldPath(dir) ? loc.mainPath : null;
+    if (root) {
+      const go = `Set up ${basename(root)}`;
+      const ok = await vscode.window.showWarningMessage(
+        `${folder.name} is a folder of the git repository ${basename(root)}.`,
+        {
+          modal: true,
+          detail: `Stet works on a whole repository: it would be set up for ${root}, and agents' workspaces get all of its files, not only those of ${folder.name}. To review ${folder.name} alone, make it a repository of its own first.`,
+        },
+        go,
+      );
+      if (ok !== go) return;
+    }
+    /** The project as messages name it: the repository's folder. */
+    const projectName = root ? basename(root) : folder.name;
     try {
       const repo = new Repo(dir);
       // Git must know who commits before anything is created: else the first commit failed with
@@ -151,7 +169,7 @@ export class SetupWizard {
               ...(isJj ? [{ label: create, description: "jj bookmark create main -r @-" }] : []),
             ],
             {
-              title: `Which ${isJj ? "bookmark" : "branch"} of ${folder.name} is your main line of work?`,
+              title: `Which ${isJj ? "bookmark" : "branch"} of ${projectName} is your main line of work?`,
               placeHolder: "Agents start from it, and you accept their changes on it",
             },
           );
@@ -169,9 +187,9 @@ export class SetupWizard {
       // A second run refreshes the setup; it says so, instead of the first-time message.
       // Which language was detected: agents' instructions follow it.
       const lang = ` It is a ${documentProfile(await stet.config()).name} project for Stet (setting "language" in .git/stet/config.json).`;
-      if (already) return void vscode.window.showInformationMessage(`Stet was already set up for ${folder.name}; its setup is refreshed.${lang}${edits}`);
+      if (already) return void vscode.window.showInformationMessage(`Stet was already set up for ${projectName}; its setup is refreshed.${lang}${edits}`);
       const next = await vscode.window.showInformationMessage(
-        `Stet is set up for ${folder.name}.${lang}${edits} Next, create a workspace for an AI agent.`,
+        `Stet is set up for ${projectName}.${lang}${edits} Next, create a workspace for an AI agent.`,
         ...(hasAgents ? [] : ["New agent workspace"]),
       );
       if (next) await this.ext.agents.newAgent();

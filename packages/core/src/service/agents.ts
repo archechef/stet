@@ -184,12 +184,19 @@ export class Agents {
     return this.stet.store.withLock(async () => {
       const agent = await this.requireAgent(id);
       // Deleting the folder loses what the agent didn't submit: only when asked for.
-      if (opts.removeWorktree && !opts.discardUnsubmitted && (await pathExists(agent.worktree))) {
-        const unsubmitted = await this.unsubmittedFiles(agent).catch(() => [] as string[]);
-        if (unsubmitted.length) {
+      // Commits made since its last submit count too, and a workspace that can't be read is never
+      // taken for a clean one: both deleted unsubmitted work (release readiness 0d3e305, P1).
+      if (opts.removeWorktree && !opts.discardUnsubmitted) {
+        const lost = await this.unsubmittedWork(agent).catch((e: unknown) => {
           throw new StetError(
-            `${id} has changes it did not submit (${unsubmitted.slice(0, 5).join(", ")}${unsubmitted.length > 5 ? `, and ${unsubmitted.length - 5} more` : ""}); ` +
-              `deleting its folder would lose them. Archive it without deleting the folder, or delete them with it explicitly (--force).`,
+            `Stet couldn't check ${id}'s workspace for work it did not submit (${e instanceof Error ? e.message.split("\n")[0] : String(e)}); nothing was deleted. ` +
+              "Archive it without deleting the folder, or delete it with everything in it explicitly (--force).",
+          );
+        });
+        if (lost.length) {
+          throw new StetError(
+            `${id} has work it did not submit (${lost.slice(0, 5).join(", ")}${lost.length > 5 ? `, and ${lost.length - 5} more` : ""}); ` +
+              `deleting its folder would lose it. Archive it without deleting the folder, or delete it with it explicitly (--force).`,
           );
         }
       }
@@ -234,6 +241,23 @@ export class Agents {
    */
   agentFiles(agent: Agent): Promise<AgentFiles> {
     return AgentFiles.open(this.stet.repo, this.stet.commonDir, agent);
+  }
+
+  /**
+   * What deleting an agent's folder and branch would lose: commits on its branch since its last
+   * submit or sync ("2 commits not submitted"), and files changed in its workspace. Throws when
+   * that can't be read.
+   */
+  async unsubmittedWork(agent: Agent): Promise<string[]> {
+    const out: string[] = [];
+    const tip = await this.stet.repo.revParse(`refs/heads/${agent.branch}`);
+    const known = [agent.lastTip, agent.syncing?.tip].filter((t): t is string => !!t);
+    if (tip && !known.includes(tip)) {
+      const n = Number((await this.stet.repo.tryRun(["rev-list", "--count", tip, ...known.map((k) => `^${k}`)])) ?? "1") || 1;
+      out.push(`${n} commit${n > 1 ? "s" : ""} not submitted`);
+    }
+    if (await pathExists(agent.worktree)) out.push(...(await this.unsubmittedFiles(agent)));
+    return out;
   }
 
   /** Paths an agent changed in its workspace but did not submit yet (Stet's own files excluded). */

@@ -246,18 +246,28 @@ export function autoGroups(items: Item[], cfg: GroupingConfig, profileOf: (file:
     for (const f of items) {
       const added = f.kind === "add-file" || (f.kind === "binary" && !f.oldBlob && !!f.newBlob);
       const deleted = f.kind === "delete-file" || (f.kind === "binary" && !!f.oldBlob && !f.newBlob);
-      if (!added && !deleted) continue;
+      // A rename with the change that reads it in under its new name: the rename alone, or that
+      // change alone, leaves a reference to a file that isn't there (release readiness 0d3e305, P1).
+      const renamed = f.kind === "rename-file" && !!f.oldFile;
+      if (!added && !deleted && !renamed) continue;
       const users = edits.filter((it) => {
         const inc = profileOf(it.file).includes;
         if (!inc) return false;
         const [was, is] = [inc.filesIn(oldWin(it)), inc.filesIn(newWin(it))];
-        const [more, less] = added ? [is, was] : [was, is];
-        return [...more].some(([ref, n]) => n > (less.get(ref) ?? 0) && namesFile(inc, ref, it.file, f.file));
+        /** Whether `more` reads in `file` more often than `less` does. */
+        const gains = (more: Map<string, number>, less: Map<string, number>, file: string) =>
+          [...more].some(([ref, n]) => n > (less.get(ref) ?? 0) && namesFile(inc, ref, it.file, file));
+        if (renamed) return gains(is, was, f.file) || gains(was, is, f.oldFile!);
+        return added ? gains(is, was, f.file) : gains(was, is, f.file);
       });
       if (!users.length) continue;
       groups.push({
         kind: "linked",
-        title: added ? `Add ${f.file} and read it in` : `Delete ${f.file} and stop reading it in`,
+        title: renamed
+          ? `Rename ${f.oldFile} → ${f.file} and read it in under its new name`
+          : added
+            ? `Add ${f.file} and read it in`
+            : `Delete ${f.file} and stop reading it in`,
         rationale: null,
         source: "auto",
         items: [f.id, ...users.map((u) => u.id)],

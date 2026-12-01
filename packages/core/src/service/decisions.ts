@@ -504,6 +504,8 @@ export class Decisions {
     const repo = this.stet.repo;
     // No paths would mean every path to git (`add -A --` stages the whole working copy).
     if (!paths.length) return null;
+    const cfg = await this.stet.config();
+    const startedOn = await this.stet.mainHead(cfg);
     if (await this.stet.jj()) {
       // With Jujutsu, through jj: a git commit left jj's working-copy change behind as a second
       // head, its description with it.
@@ -523,14 +525,17 @@ export class Decisions {
       if (r.warning) warnings.push(r.warning);
       // What jj committed, checked before anything is recorded as committed.
       const head = await repo.revParse("HEAD");
-      const working = this.stet.workingView();
+      // jj commits a file's bytes as they are, without git's filters (`text eol=lf`): compared
+      // with the file's bytes, not git's hash of it after filters (release readiness 0d3e305).
+      const raw = async (p: string) =>
+        (await stat(join(this.stet.mainPath, p)).catch(() => null)) ? (await repo.run(["hash-object", "--no-filters", "--", p])).trim() : null;
       const differ: string[] = [];
-      for (const p of paths) if (head === before || (await repo.blobId(head!, p)) !== (await working.blobId(p))) differ.push(p);
+      for (const p of paths) if (head === before || (await repo.blobId(head!, p)) !== (await raw(p))) differ.push(p);
       if (differ.length)
         throw new StetError(
           `jj's commit doesn't hold ${differ.join(", ")} as in your folder, so the changes stay accepted, not committed. Check \`jj log\`, then finish the review again.`,
         );
-      return this.markCommitted(items);
+      return this.markCommitted(items, startedOn);
     }
     // The index entries of `paths` before staging them, put back when nothing is committed: a
     // refused commit (a hook, a signing failure) leaves the index as the reviewer had it.
@@ -551,16 +556,17 @@ export class Decisions {
       const why = (r.stderr.trim() || r.stdout.toString("utf8").trim()).split("\n").slice(-5).join("\n");
       throw new StetError(`Git refused the commit, so nothing was committed${why ? `:\n${why}` : "."}`);
     }
-    return this.markCommitted(items);
+    return this.markCommitted(items, startedOn);
   }
 
-  /** Record HEAD, the commit just made, as where `items` were committed. */
-  private async markCommitted(items: Accepted[]): Promise<string> {
+  /** Record HEAD, the commit just made on `startedOn`, as where `items` were committed, and as the head Stet saw last. */
+  private async markCommitted(items: Accepted[], startedOn: string): Promise<string> {
     const head = (await this.stet.repo.revParse("HEAD"))!;
     for (const it of items) {
       it.resolution.committed = head;
       await this.stet.store.putItem(it);
     }
+    await this.stet.baseOps.observeCommit(startedOn);
     return head;
   }
 

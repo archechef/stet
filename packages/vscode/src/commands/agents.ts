@@ -183,9 +183,14 @@ export class AgentCommands {
     const a = await this.pickAgent(arg);
     if (!a) return;
     const pending = a.project.snapshot.items.filter((i) => i.agent === a.agent.id && isLiveItem(i)).length;
-    const unsubmitted = await a.project.stet.unsubmittedFiles(a.agent).catch(() => [] as string[]);
+    // Commits not submitted count too; a workspace that can't be checked is kept (release readiness 0d3e305, P1).
+    let unchecked = "";
+    const unsubmitted = await a.project.stet.unsubmittedWork(a.agent).catch((e: unknown) => {
+      unchecked = e instanceof Error ? e.message.split("\n")[0]! : String(e);
+      return null;
+    });
     // Keeping the folder comes first, so Enter never deletes anything.
-    const { del, order } = archiveChoices(unsubmitted.length);
+    const { del, order } = archiveChoices(unsubmitted ? unsubmitted.length : null);
     const ok = await vscode.window.showWarningMessage(
       `Archive agent ${a.agent.id}?`,
       {
@@ -194,13 +199,19 @@ export class AgentCommands {
           (pending
             ? `Its ${pending} pending change${pending === 1 ? " is" : "s are"} withdrawn: closed without being applied (History keeps ${pending === 1 ? "it" : "them"}). `
             : "") +
-          (unsubmitted.length ? `It changed files it did not submit: ${unsubmitted.slice(0, 5).join(", ")}${unsubmitted.length > 5 ? ", …" : ""}. ` : "") +
-          `Deleting the folder also deletes the branch ${a.agent.branch} and anything the agent did not submit, for good. Close the agent's session first.`,
+          (unsubmitted?.length ? `It has work it did not submit: ${unsubmitted.slice(0, 5).join(", ")}${unsubmitted.length > 5 ? ", …" : ""}. ` : "") +
+          (unsubmitted
+            ? `Deleting the folder also deletes the branch ${a.agent.branch} and anything the agent did not submit, for good. Close the agent's session first.`
+            : `Stet couldn't check its folder for work it did not submit (${unchecked}), so the folder is kept. Close the agent's session first.`),
       },
       ...order,
     );
     if (!ok) return;
-    const r = await this.ext.run(a.project, () => a.project.stet.archiveAgent(a.agent.id, { removeWorktree: ok === del, discardUnsubmitted: ok === del }));
+    // Discarding only what the dialog named: work done while it was open is still checked for.
+    const remove = ok === del;
+    const r = await this.ext.run(a.project, () =>
+      a.project.stet.archiveAgent(a.agent.id, { removeWorktree: remove, discardUnsubmitted: remove && !!unsubmitted?.length }),
+    );
     if (r) {
       void vscode.window.showInformationMessage(
         `Archived ${a.agent.id}.` +

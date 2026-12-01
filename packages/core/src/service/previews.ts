@@ -120,7 +120,11 @@ export class Previews {
       return { status: "no-spot", message: `Only changes to the text of ${doc.typesetter?.sourceName ?? "the document's source files"} have a PDF preview.` };
     const change = async (i: Item): Promise<PreviewChange | null> => {
       const t = await this.stet.textAt(i.baseCommit, i.file);
-      return t && { file: i.file, baseText: t.text, eol: t.eol, range: i.range, newText: i.newText };
+      // The wording accepting would write: the reviewer's own where they saved one, for linked
+      // companions too. The preview showed the agent's wording, under the same cache key, after a
+      // draft was saved (release readiness 0d3e305).
+      const wording = isLive(i.status) ? (i.draft ?? i.newText) : (i.resolution?.appliedText ?? i.newText);
+      return t && { file: i.file, baseText: t.text, eol: t.eol, range: i.range, newText: wording };
     };
     // Apply what accepting it would apply: one end of a move or of a linked part alone can leave
     // the document broken (\begin{proof} without its \end). Whatever file they are in: the

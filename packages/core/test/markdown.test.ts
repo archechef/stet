@@ -290,3 +290,36 @@ describe("Markdown: anchors, references and files", () => {
     expect(r.groups.filter((g) => g.kind === "linked")).toEqual([]);
   });
 });
+
+describe("Markdown: spaces that aren't reflow (release readiness 0d3e305)", () => {
+  const TEXT = "# Notes\n\nFirst line\nsecond line.\n\n- one\n- two\n- three\n";
+  for (const [what, from, to] of [
+    ["a hard break added", "First line\n", "First line  \n"],
+    ["a list item nested", "\n- two", "\n  - two"],
+  ] as const) {
+    it(`proposes ${what}, and its undoing, also with a word changed`, () => {
+      const mine = TEXT.replace(from, to);
+      expect(pairs(s(TEXT, mine))).toHaveLength(1);
+      expect(apply(TEXT, s(TEXT, mine))).toBe(mine);
+      expect(apply(mine, s(mine, TEXT))).toBe(TEXT);
+      const both = mine.replace("three", "four");
+      expect(apply(TEXT, s(TEXT, both))).toBe(both);
+    });
+  }
+
+  it("still takes a rewrapped paragraph for reflow", () => {
+    expect(s(TEXT, TEXT.replace("First line\nsecond line.", "First line second\nline."))).toEqual([]);
+  });
+});
+
+describe("Markdown: a link to a repeated heading (release readiness 0d3e305)", () => {
+  it("links the renamed second heading with the link to its numbered anchor", async () => {
+    const doc = "# Guide\n\n## Setup\n\nFor users.\n\n## Setup\n\nFor developers.\n\nSee [developer setup](#setup-1).\n";
+    const { stet } = await setup({ "README.md": doc });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "README.md", doc.replace("## Setup\n\nFor developers.", "## Development\n\nFor developers.").replace("(#setup-1)", "(#development)"));
+    const r = await stet.submit("a", { title: "rename" });
+    const g = r.groups.find((x) => x.kind === "linked")!;
+    expect(g?.items).toHaveLength(2);
+  });
+});

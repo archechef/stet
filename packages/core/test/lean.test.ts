@@ -216,6 +216,21 @@ describe("linked changes in a Lean project", () => {
     expect(g.items).toHaveLength(2);
   });
 
+  it("link a renamed public theorem with the proof that uses it (release readiness 0d3e305, P1)", async () => {
+    const { stet } = await setup({
+      "Mod.lean": "module\n\npublic theorem two_pos : 0 < 2 := by decide\n",
+      "Use.lean": "module\n\npublic import Mod\n\nexample : 0 < 2 := by\n  exact two_pos\n",
+    });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "Mod.lean", "two_pos", "two_gt_zero");
+    edit(wt, "Use.lean", "exact two_pos", "exact two_gt_zero");
+    const r = await stet.submit("a", { title: "Rename" });
+    const g = r.groups.find((x) => x.kind === "linked")!;
+    expect(g?.title).toBe("Rename declaration two_pos → two_gt_zero");
+    expect(g.items).toHaveLength(2);
+    await expect(stet.accept([r.items.find((i) => i.file === "Mod.lean")!.id], { commit: false })).rejects.toThrow(/linked/);
+  });
+
   it("leave unrelated proofs unlinked", async () => {
     const { stet } = await project();
     const { worktree: wt } = await stet.newAgent("a");

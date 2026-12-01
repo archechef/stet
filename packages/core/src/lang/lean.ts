@@ -13,8 +13,12 @@
 import { makeEdit, splitLineHunks } from "./kit.js";
 import type { DefinitionRules, Edit, IncludeRules, LanguageProfile } from "./profile.js";
 
-/** Modifiers before a declaration keyword. */
-const MODIFIERS = "(?:(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local)\\s+)*";
+/**
+ * Modifiers before a declaration keyword, those of the module system (`public`, `meta`) included:
+ * a `public theorem` was neither split from its neighbours nor linked with its uses (release
+ * readiness 0d3e305, P1).
+ */
+const MODIFIERS = "(?:(?:private|protected|public|meta|noncomputable|partial|unsafe|nonrec|scoped|local)\\s+)*";
 /** Keywords that start a declaration or a command of their own at the start of a line. */
 const KEYWORDS = [
   "theorem",

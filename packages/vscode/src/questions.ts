@@ -78,9 +78,14 @@ export const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * undone, and deleting the folder came first. `unsubmitted`: files
  * the agent changed and didn't submit, named on the delete button.
  */
-export function archiveChoices(unsubmitted: number): { keep: string; del: string; order: string[] } {
+/**
+ * The choices for archiving an agent, keeping its folder first. `unsubmitted`: what deleting
+ * would lose; null when that couldn't be checked, and then the folder can only be kept.
+ */
+export function archiveChoices(unsubmitted: number | null): { keep: string; del: string | null; order: string[] } {
   const keep = "Archive, keep folder";
-  const del = unsubmitted ? `Archive and delete folder, with ${plural(unsubmitted, "unsubmitted file")}` : "Archive and delete folder";
+  if (unsubmitted === null) return { keep, del: null, order: [keep] };
+  const del = unsubmitted ? `Archive and delete folder, with ${plural(unsubmitted, "unsubmitted change")}` : "Archive and delete folder";
   return { keep, del, order: [keep, del] };
 }
 

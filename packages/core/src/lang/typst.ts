@@ -321,9 +321,19 @@ function isKeyEdit(oldText: string, newText: string): boolean {
   return (whole(oldText) || !oldText.trim()) && (whole(newText) || !newText.trim()) && (whole(oldText) || whole(newText));
 }
 
-/** Raw text (in backticks): its spaces are content. */
+/**
+ * Raw text (in backticks), and strings of code (`#include "chapter one.typ"`, an argument after
+ * `(`, `,`, `:` or `=`): their spaces are content. A file name's doubled space was taken for
+ * reflow, and the include was left reading a file that was renamed (release readiness 0d3e305,
+ * P1). Quotes in markup text are prose, not strings.
+ */
 function verbatim(text: string): (t: Token) => boolean {
-  const spans = [...text.matchAll(/(`{3,})[\s\S]*?\1|`[^`\n]+`/g)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  const raw = [...text.matchAll(/(`{3,})[\s\S]*?\1|`[^`\n]+`/g)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  const strings = [...text.matchAll(/(?:#[\w.-]+[ \t]*|[(,:=][ \t]*)("(?:[^"\\\n]|\\.)*")/g)].map((m) => {
+    const at = m.index! + m[0].length - m[1]!.length;
+    return [at, at + m[1]!.length] as const;
+  });
+  const spans = [...raw, ...strings];
   if (!spans.length) return () => false;
   return (t) => spans.some(([a, b]) => t.start > a && t.start < b - 1);
 }

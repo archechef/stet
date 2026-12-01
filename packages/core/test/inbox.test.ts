@@ -295,3 +295,77 @@ describe("MCP tool results", () => {
     expect((await server.callTool("stet_status", {})).content).toHaveLength(1);
   });
 });
+
+describe("inbox: release readiness 0d3e305", () => {
+  it("watch --once resumes where the last one stopped, and ends when the workspace is deleted", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: FAKE_CLI });
+    const a = await stet.newAgent("a");
+    await stet.setNotify("a", "now");
+    const w = new InboxWriter(stet, "a");
+    const inbox = join(a.worktree, INBOX_FILE);
+    const once = async () => {
+      const got: string[] = [];
+      for await (const l of followInbox(inbox, { once: true, resume: true, poll: 20, settle: 50 })) got.push(l.key);
+      return got;
+    };
+    await stet.addNote("a", { file: "main.tex", fromLine: 4 }, "One.");
+    await w.tick();
+    const first = once();
+    await new Promise((r) => setTimeout(r, 40));
+    await stet.addNote("a", { file: "main.tex", fromLine: 6 }, "Two.");
+    await w.tick();
+    expect(await first).toEqual(["note:N2"]);
+    // Written while no watcher ran: the next one gets it at once.
+    await stet.addNote("a", { file: "main.tex", fromLine: 8 }, "Three.");
+    await w.tick();
+    expect(await once()).toEqual(["note:N3"]);
+    rmSync(a.worktree, { recursive: true, force: true });
+    expect(await once()).toEqual(["removed"]);
+  });
+
+  it("two servers for one workspace write a note's line once", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: FAKE_CLI });
+    const a = await stet.newAgent("a");
+    await stet.setNotify("a", "now");
+    const [w1, w2] = [new InboxWriter(stet, "a"), new InboxWriter(stet, "a")];
+    await w1.tick();
+    await w2.tick();
+    await stet.addNote("a", { file: "main.tex", fromLine: 4 }, "One.");
+    await w1.tick(true);
+    await w2.tick(true);
+    expect(read(a.worktree, INBOX_FILE).match(/ note:N1 /g)).toHaveLength(1);
+  });
+
+  it("batched news is written after maxWait, however busy the store stays", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: FAKE_CLI });
+    await stet.newAgent("a");
+    const w = new InboxWriter(stet, "a", { ...INBOX_TIMING, poll: 20, quiet: 300, maxWait: 400 });
+    await w.tick();
+    await stet.addNote("a", { file: "main.tex", fromLine: 4 }, "One.");
+    const b = await stet.newAgent("b");
+    let written: string[] = [];
+    for (let k = 0; k < 12 && !written.length; k++) {
+      // Another agent keeps the store busy.
+      edit(b.worktree, "main.tex", k ? `round ${k - 1}` : "the problem", `round ${k}`);
+      await stet.submit("b", { title: `r${k}` });
+      written = (await w.tick()).map((l) => l.key);
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    expect(written).toEqual(["note:N1"]);
+  });
+
+  it("alerts a note opened again before the agent had it, and not a comment on one it hasn't had", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: FAKE_CLI });
+    await stet.newAgent("a");
+    await stet.setNotify("a", "now");
+    const w = new InboxWriter(stet, "a");
+    await w.tick();
+    await stet.addNote("a", { file: "main.tex", fromLine: 4 }, "One.");
+    expect((await w.tick()).map((l) => l.key)).toEqual(["note:N1"]);
+    await stet.replyNote("N1", "And more.", "user");
+    expect(await w.tick(true)).toEqual([]);
+    await stet.resolveNote("N1");
+    await stet.reopenNote("N1");
+    expect((await w.tick(true)).map((l) => l.key)).toEqual([expect.stringMatching(/^note:N1@/)]);
+  });
+});

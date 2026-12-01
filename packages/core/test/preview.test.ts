@@ -1,5 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { defaultConfig, validateConfig } from "../src/config.js";
 import { LATEX } from "../src/lang/index.js";
 import {
@@ -13,8 +15,8 @@ import {
   plainWords,
   previewExtrasContainerfile,
 } from "../src/lang/latex-preview.js";
-import { applyChanges, cropRegion, insideDir, PreviewBuilder, type PreviewRequest } from "../src/preview/builder.js";
-import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv } from "../src/preview/env.js";
+import { applyChanges, cropRegion, insideDir, PreviewBuilder, type PreviewRequest, readJson } from "../src/preview/builder.js";
+import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
 import { changeMarks, findWords, findWordsIn, markRuns, parseWords, wordDiff } from "../src/preview/words.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
@@ -648,5 +650,53 @@ describe("what the profiles tell the front ends (core profile review db49f7d, 9)
     const r = await stet.setupPreview({ extras: true });
     expect(r.ok).toBe(false);
     expect(r.log).toBe("Typst previews have nothing to set up as 'extras'.");
+  });
+});
+
+describe("preview: what a broken run or cache leaves (release readiness 0d3e305)", () => {
+  it("stops a program that writes more output than Stet keeps", async () => {
+    const r = await runProgram(process.execPath, ["-e", "process.stdout.write('x'.repeat(1 << 20))"], { maxOutput: 64 * 1024 });
+    expect(r.code).toBe(-1);
+    expect(r.stdout.length).toBeLessThanOrEqual(64 * 1024);
+    expect(r.stderr).toMatch(/more than .* of output and was stopped/);
+    const ok = await runProgram(process.execPath, ["-e", "process.stdout.write('done')"], { maxOutput: 64 * 1024 });
+    expect(ok).toMatchObject({ code: 0, stdout: "done" });
+  });
+
+  it("takes a cache record cut short for a missing one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stet-cache-"));
+    try {
+      writeFileSync(join(dir, "result.json"), '{"status":"ready","after":{"fi');
+      expect(await readJson(join(dir, "result.json"))).toBeNull();
+      writeFileSync(join(dir, "result.json"), '{"status":"failed"}');
+      expect(await readJson(join(dir, "result.json"))).toEqual({ status: "failed" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("preview: the wording it shows (release readiness 0d3e305)", () => {
+  it("is the reviewer's saved wording, under a key of its own", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "main.tex", "effective in practice", "effective in real use");
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    const asked: PreviewRequest[] = [];
+    const spy = vi.spyOn(PreviewBuilder.prototype, "preview").mockImplementation(async (req) => {
+      asked.push(req);
+      return { status: "failed", message: "recorded", log: "" };
+    });
+    try {
+      await stet.preview(item!.id);
+      await stet.setDraft(item!.id, "effective in daily use");
+      await stet.preview(item!.id);
+    } finally {
+      spy.mockRestore();
+    }
+    const wording = (r: PreviewRequest) => r.changes[r.target]!.newText;
+    expect(wording(asked[0]!)).toBe(item!.newText);
+    expect(wording(asked.at(-1)!)).toBe("effective in daily use");
+    expect(asked.at(-1)!.key).not.toBe(asked[0]!.key);
   });
 });

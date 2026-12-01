@@ -8,7 +8,7 @@
  * the same profile wherever the agent runs, and updating the library never changes a project.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StetError } from "../errors.js";
@@ -82,28 +82,61 @@ async function writeAtomic(path: string, data: string | Buffer): Promise<void> {
 }
 
 /**
+ * Run `fn` holding the library's lock (a file next to its index), so imports and removals from
+ * several projects at once don't lose each other's entries: six imports at once left one
+ * (release readiness 0d3e305). A lock older than a minute is taken for one a crash left behind.
+ */
+async function withLibraryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const directory = libraryDirectory();
+  await mkdir(directory, { recursive: true });
+  const lock = join(directory, "index.lock");
+  const started = Date.now();
+  for (;;) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const age = await stat(lock).then(
+        (st) => Date.now() - st.mtimeMs,
+        () => 0,
+      );
+      if (age > 60_000) await rm(lock, { force: true });
+      else if (Date.now() - started > 20_000) throw new StetError(`Timed out waiting for the profile library's lock (${lock}).`);
+      else await new Promise((r) => setTimeout(r, 20 + Math.random() * 60));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/**
  * Keep an imported profile in the library; it replaces an earlier version of the same id. False
  * when the library can't be written (the project's own copy is all that is needed).
  */
 export async function addToLibrary(source: Buffer, profile: LanguageProfile): Promise<boolean> {
   try {
-    const directory = libraryDirectory();
-    await mkdir(directory, { recursive: true });
-    const module = profileModuleName(source);
-    await writeAtomic(join(directory, module), source);
-    const before = await readLibrary();
-    const entry: LibraryProfile = {
-      module,
-      id: profile.id,
-      name: profile.name,
-      defaultFiles: [...(profile.defaultFiles ?? [])],
-      selectable: !!profile.agentTerms,
-      importedAt: new Date().toISOString(),
-    };
-    const kept = before.filter((e) => e.id !== profile.id);
-    await writeAtomic(join(directory, INDEX), `${JSON.stringify([entry, ...kept], null, 2)}\n`);
-    await removeUnused(before, [entry, ...kept]);
-    return true;
+    return await withLibraryLock(async () => {
+      const directory = libraryDirectory();
+      const module = profileModuleName(source);
+      await writeAtomic(join(directory, module), source);
+      const before = await readLibrary();
+      const entry: LibraryProfile = {
+        module,
+        id: profile.id,
+        name: profile.name,
+        defaultFiles: [...(profile.defaultFiles ?? [])],
+        selectable: !!profile.agentTerms,
+        importedAt: new Date().toISOString(),
+      };
+      const kept = before.filter((e) => e.id !== profile.id);
+      await writeAtomic(join(directory, INDEX), `${JSON.stringify([entry, ...kept], null, 2)}\n`);
+      await removeUnused(before, [entry, ...kept]);
+      return true;
+    });
   } catch {
     return false;
   }
@@ -111,12 +144,15 @@ export async function addToLibrary(source: Buffer, profile: LanguageProfile): Pr
 
 /** Take a profile out of the library (projects that use it keep their copy). False if it isn't there. */
 export async function forgetLibraryProfile(id: string): Promise<boolean> {
-  const before = await readLibrary();
-  if (!before.some((e) => e.id === id)) return false;
-  const kept = before.filter((e) => e.id !== id);
-  await writeAtomic(join(libraryDirectory(), INDEX), `${JSON.stringify(kept, null, 2)}\n`);
-  await removeUnused(before, kept);
-  return true;
+  if (!(await readLibrary()).some((e) => e.id === id)) return false;
+  return withLibraryLock(async () => {
+    const before = await readLibrary();
+    if (!before.some((e) => e.id === id)) return false;
+    const kept = before.filter((e) => e.id !== id);
+    await writeAtomic(join(libraryDirectory(), INDEX), `${JSON.stringify(kept, null, 2)}\n`);
+    await removeUnused(before, kept);
+    return true;
+  });
 }
 
 async function removeUnused(before: LibraryProfile[], after: LibraryProfile[]): Promise<void> {

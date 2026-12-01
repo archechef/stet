@@ -103,6 +103,7 @@ export class Notes {
       const n = await this.getNote(id);
       if (n.state === "open") return n;
       n.state = "open";
+      n.reopenedAt = now();
       await this.stet.store.putNote(n);
       await this.stet.store.appendEvent({ type: "note_reopened", agent: n.agent, data: { note: n.id, file: n.file } });
       return n;

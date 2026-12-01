@@ -10,11 +10,24 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { filterOverrides, type Repo } from "../git.js";
 import { inlineDiff } from "../inline.js";
 import type { LanguageProfile, SetupAction, Typesetter } from "../lang/profile.js";
-import { writeInside } from "../safefs.js";
+import { replaceFile, writeInside } from "../safefs.js";
 import { type Eol, fromLf, isSafeRepoPath, lineOf, sha256 } from "../text.js";
 import type { Token } from "../tokenizer.js";
 import { type IsolatedSession, openIsolated, type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
 import { type Box, changeMarks, findWordsIn, type Located, markRuns, type PdfWord, parseWords, type SyncBox, wordBoxes, wordDiff } from "./words.js";
+
+/**
+ * A cache record, or null when it is missing or can't be read: a record cut short (a crash while
+ * it was written) is rebuilt, where it made every later preview of the change fail (release
+ * readiness 0d3e305). Records are written whole (`replaceFile`).
+ */
+export async function readJson<T = any>(path: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The region to show: the full page width (so lines read as on paper) and the lines of the
@@ -193,7 +206,7 @@ export class PreviewBuilder {
         const base = await this.once(join(baseDir, "base"), () => this.buildBase(req.base, baseDir));
         const result = await this.buildItem(req, base, baseDir, itemDir);
         await mkdir(itemDir, { recursive: true });
-        await writeFile(join(itemDir, "result.json"), JSON.stringify(result));
+        await replaceFile(join(itemDir, "result.json"), JSON.stringify(result));
         return result;
       }));
     if (opts.pages && r.status === "ready" && !r.pages) return this.once(`${itemDir}#pages`, () => this.addPages(req, r, baseDir, itemDir));
@@ -202,10 +215,7 @@ export class PreviewBuilder {
 
   /** A built result of this change's folder, if it is there and points only into it. */
   private async cachedResult(itemDir: string): Promise<PreviewResult | null> {
-    const cached = await readFile(join(itemDir, "result.json"), "utf8").then(
-      (t) => JSON.parse(t) as PreviewResult,
-      () => null,
-    );
+    const cached = await readJson<PreviewResult>(join(itemDir, "result.json"));
     // Only images in this change's own folder: a tampered record must not point anywhere else.
     const pagesOk = (r: PreviewResult) =>
       r.status !== "ready" || !r.pages || [r.pages.after.file, r.pages.before?.file].every((f) => f === undefined || insideTree(f, this.root));
@@ -223,10 +233,7 @@ export class PreviewBuilder {
   private async addPages(req: PreviewRequest, r: PreviewResult & { status: "ready" }, baseDir: string, itemDir: string): Promise<PreviewResult> {
     const now = await this.cachedResult(itemDir);
     if (now?.status === "ready" && now.pages) return now; // another caller was first
-    const draft = await readFile(join(itemDir, "pages.json"), "utf8").then(
-      (t) => JSON.parse(t) as PageDraft,
-      () => null,
-    );
+    const draft = await readJson<PageDraft>(join(itemDir, "pages.json"));
     if (!draft || !Number.isInteger(draft.after?.page) || (draft.before && !Number.isInteger(draft.before.page))) return r;
     try {
       const base = await readFile(join(baseDir, "base", "build.json"), "utf8").then((t) => JSON.parse(t) as { pdf: string | null });
@@ -240,7 +247,7 @@ export class PreviewBuilder {
       const after: PageSide = { ...draft.after, file: afterFile };
       const before: PageSide | null = draft.before && beforeFile ? { ...draft.before, file: beforeFile } : null;
       const full: PreviewResult = { ...r, pages: { base: req.base, key: req.key, after, before } };
-      await writeFile(join(itemDir, "result.json"), JSON.stringify(full));
+      await replaceFile(join(itemDir, "result.json"), JSON.stringify(full));
       return full;
     } catch {
       return r;
@@ -266,10 +273,7 @@ export class PreviewBuilder {
   private async buildBase(base: string, baseDir: string): Promise<{ dir: string; root: string | null; pdf: string | null; log: string }> {
     const dir = join(baseDir, "base");
     const done = join(dir, "build.json");
-    const prior = await readFile(done, "utf8").then(
-      (t) => JSON.parse(t),
-      () => null,
-    );
+    const prior = await readJson(done);
     if (prior) return { dir, ...prior };
     await mkdir(baseDir, { recursive: true });
     await this.prune(baseDir);
@@ -380,7 +384,7 @@ export class PreviewBuilder {
     // Never the marks of an earlier build of this folder.
     await rm(join(itemDir, "pages.json"), { force: true });
     const draft = await this.pageDraft(itemDir, afterAt, base, beforeAt).catch(() => null);
-    if (draft) await writeFile(join(itemDir, "pages.json"), JSON.stringify(draft));
+    if (draft) await replaceFile(join(itemDir, "pages.json"), JSON.stringify(draft));
     await utimes(baseDir, new Date(), new Date()).catch(() => undefined);
     // Errors only this version has: the PDF is there, but the reviewer should know.
     const known = new Set(this.ts.errorsOf(base.log));
@@ -425,10 +429,7 @@ export class PreviewBuilder {
     const dir = join(baseDir, "docs", id);
     const tree = join(dir, "src");
     return this.once(dir, async () => {
-      const prior = await readFile(join(dir, "build.json"), "utf8").then(
-        (t) => JSON.parse(t) as { pdf: string | null; log: string },
-        () => null,
-      );
+      const prior = await readJson<{ pdf: string | null; log: string }>(join(dir, "build.json"));
       if (prior && (prior.pdf === null || safeRel(prior.pdf)) && existsSync(tree)) {
         await utimes(dir, new Date(), new Date()).catch(() => undefined);
         return { dir: tree, pdf: prior.pdf, log: String(prior.log ?? "") };
@@ -512,10 +513,7 @@ export class PreviewBuilder {
       if (!info || n > info.count) return null;
       return { file: await this.renderPage(itemDir, "after.pdf", n, join(itemDir, "pages", `after-${n}.png`)), width: info.width, height: info.height };
     }
-    const build = await readFile(join(baseDir, "base", "build.json"), "utf8").then(
-      (t) => JSON.parse(t) as { pdf: string | null },
-      () => null,
-    );
+    const build = await readJson<{ pdf: string | null }>(join(baseDir, "base", "build.json"));
     if (!build?.pdf || !safeRel(build.pdf)) return null;
     const work = join(baseDir, "base", "src");
     const info = await this.pdfInfo(work, build.pdf, n);

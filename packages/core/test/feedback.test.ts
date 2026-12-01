@@ -36,6 +36,24 @@ describe("repeats of rejected changes (agent report 2026-11-18)", () => {
     expect((await stet.submit("a", { title: "again" })).repeats).toHaveLength(1);
   });
 
+  it("is about the same place: the same word change elsewhere, by another agent, stays pending (release readiness 0d3e305)", async () => {
+    const DOC = "# One\n\nThe token is invalid here.\n\n# Two\n\nA second token is invalid there.\n";
+    const { stet } = await setup({ "main.md": DOC });
+    const a = await stet.newAgent("a");
+    edit(a.worktree, "main.md", "is invalid here", "is unexpected here");
+    const [first] = (await stet.submit("a", { title: "t" })).items;
+    await stet.reject([first!.id], { reason: "in this section, invalid is the right word" });
+    const b = await stet.newAgent("b");
+    edit(b.worktree, "main.md", "is invalid there", "is unexpected there");
+    const elsewhere = await stet.submit("b", { title: "t" });
+    expect(elsewhere.repeats).toEqual([]);
+    expect(elsewhere.items.map((i) => i.status)).toEqual(["pending"]);
+    // The same place, by another agent: a repeat.
+    const c = await stet.newAgent("c");
+    edit(c.worktree, "main.md", "is invalid here", "is unexpected here");
+    expect((await stet.submit("c", { title: "t" })).repeats).toHaveLength(1);
+  });
+
   it("keeps a reworded sentence together when a piece of it repeats a rejection", async () => {
     const sentence = "In this work we study the problem of reviewing many changes that are proposed by an assistant for a long paper.";
     const { stet } = await setup({ "main.tex": `\\section{A}\n${sentence}\n\nNext paragraph.\n` });

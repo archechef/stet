@@ -352,8 +352,10 @@ describe("the change at the cursor, the archive dialog and revision labels (test
     expect(archiveChoices(0).order).toEqual(["Archive, keep folder", "Archive and delete folder"]);
     const c = archiveChoices(3);
     expect(c.order[0]).toBe(c.keep);
-    expect(c.del).toBe("Archive and delete folder, with 3 unsubmitted files");
-    expect(archiveChoices(1).del).toMatch(/1 unsubmitted file$/);
+    expect(c.del).toBe("Archive and delete folder, with 3 unsubmitted changes");
+    expect(archiveChoices(1).del).toMatch(/1 unsubmitted change$/);
+    // Not checked: the folder can only be kept.
+    expect(archiveChoices(null)).toEqual({ keep: "Archive, keep folder", del: null, order: ["Archive, keep folder"] });
   });
 
   it("B4: labels show a revision and where a long change differs", () => {

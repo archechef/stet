@@ -140,11 +140,26 @@ export class ReviewBase {
    * change is gone is pending again, and the agent is told. Checked only when main moved other
    * than forward.
    */
+  /**
+   * After Stet committed: the new head is the one observed, once what happened before it is
+   * checked. A reset or `jj abandon` right after an accept's commit brought the head back to the
+   * one last observed, before any refresh, and the change stayed "committed" (release readiness
+   * 0d3e305, P1). `before`: the head the commit was made on.
+   */
+  async observeCommit(before: string): Promise<void> {
+    const cfg = await this.stet.config();
+    await this.checkDroppedCommits(cfg, before);
+    const s = await this.stet.store.state();
+    s.mainHead = await this.stet.mainHead(cfg);
+    await this.stet.store.saveState(s);
+  }
+
   private async checkDroppedCommits(cfg: StetConfig, head: string): Promise<void> {
     const state = await this.stet.store.state();
     const last = state.mainHead;
     if (last === head) return;
     const forward = !!last && (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", last, head])) !== null;
+    let unsure = false;
     if (!forward) {
       const reach = new Map<string, boolean>();
       const changed: Item[] = [];
@@ -155,7 +170,16 @@ export class ReviewBase {
         // With Jujutsu, a commit the working copy only moved away from (to another stack, or back
         // to the bookmark) is still there: switching back finds it. Only an abandoned or rewritten
         // one is gone (release readiness follow-up).
-        if (!reach.has(c)) reach.set(c, (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null || (await this.stet.jjKeeps(c)));
+        // A failed jj query keeps the decision as it is, and the check runs again next time.
+        if (!reach.has(c))
+          reach.set(
+            c,
+            (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null ||
+              (await this.stet.jjKeeps(c).catch(() => {
+                unsure = true;
+                return true;
+              })),
+          );
         if (reach.get(c)) continue;
         const f = it.kind === "modify" ? await working.read(it.file).catch(() => null) : null;
         const kept =
@@ -176,6 +200,7 @@ export class ReviewBase {
       }
       if (changed.length) await this.stet.groupOps.updateGroups(changed);
     }
+    if (unsure) return;
     const s = await this.stet.store.state();
     s.mainHead = head;
     await this.stet.store.saveState(s);

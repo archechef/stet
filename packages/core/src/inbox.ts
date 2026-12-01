@@ -6,10 +6,10 @@
  * sandbox, so it can work out the review base. `stet watch`, and any `tail -f`, only read it,
  * which works inside the sandbox too. The agent then waits for a line instead of polling.
  */
-import { open, stat } from "node:fs/promises";
+import { open, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describeFeedback } from "./mcp.js";
-import { FEEDBACK_TYPES, notifyMode, notifyTriggers, type StetEvent, triggerOf } from "./model.js";
+import { beforeNoteDelivery, FEEDBACK_TYPES, notifyMode, notifyTriggers, type StetEvent, triggerOf } from "./model.js";
 import { pathExists } from "./paths.js";
 import { appendInside, readInside } from "./safefs.js";
 import type { Stet } from "./service.js";
@@ -26,8 +26,13 @@ export interface InboxTiming {
   poll: number;
   full: number;
   quiet: number;
+  /**
+   * The longest `batched` news waits for a pause: activity that never pauses (another agent's
+   * replies, which change the same store) kept it waiting for good (release readiness 0d3e305).
+   */
+  maxWait?: number;
 }
-export const INBOX_TIMING: Readonly<InboxTiming> = Object.freeze({ poll: 3_000, full: 30_000, quiet: 30_000 });
+export const INBOX_TIMING: Readonly<InboxTiming> = Object.freeze({ poll: 3_000, full: 30_000, quiet: 30_000, maxWait: 150_000 });
 
 export interface InboxLine {
   at: string;
@@ -52,6 +57,8 @@ export class InboxWriter {
   private lastActivity = 0;
   /** A `batched` agent has news waiting for the reviewer to pause. */
   private waiting = false;
+  /** Since when (ms), for `maxWait`. */
+  private waitingSince = 0;
   private running: Promise<InboxLine[]> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private done = false;
@@ -113,11 +120,14 @@ export class InboxWriter {
       return s ? `${s.size}:${s.mtimeMs}` : "-";
     };
     const mode = notifyMode(agent);
+    // Where the reviewer's work is: with Jujutsu, their commits after an unmoved main bookmark
+    // too, as for the review base (release readiness 0d3e305).
+    const mainHead = await this.stet.mainHead(cfg).catch(() => null);
     const signature = [
       await sizeOf("events.jsonl"),
       await sizeOf("state.json"),
       await sizeOf("config.json"),
-      await repo.tryRun(["rev-parse", "-q", "--verify", `refs/heads/${cfg.mainBranch}`]),
+      mainHead,
       agent.baseCommit,
       agent.feedbackCursor,
       mode,
@@ -132,8 +142,9 @@ export class InboxWriter {
     if (!force && !changed && !this.waiting && now - this.lastFull < this.timing.full) return [];
     // Batched: wait until the reviewer has paused, then write everything at once.
     if (!force && mode === "batched" && now - this.lastActivity < this.timing.quiet) {
+      if (!this.waiting) this.waitingSince = now;
       this.waiting = true;
-      return [];
+      if (now - this.waitingSince < (this.timing.maxWait ?? INBOX_TIMING.maxWait!)) return [];
     }
     this.waiting = false;
     this.lastFull = now;
@@ -143,22 +154,31 @@ export class InboxWriter {
     const wanted = new Set(notifyTriggers(agent));
     const status = await this.stet.agentStatus(this.agentId);
     const news: Omit<InboxLine, "at">[] = [];
-    const events = (await store.events(agent.feedbackCursor)).filter((e: StetEvent) => e.agent === agent.id && FEEDBACK_TYPES.includes(e.type));
+    const notes = await store.notes();
+    const byId = new Map(notes.map((n) => [n.id, n]));
+    // What stet_get_feedback gives, no more: alerts for feedback it doesn't return yet left the agent with nothing to read.
+    const events = (await store.events(agent.feedbackCursor)).filter(
+      (e: StetEvent) => e.agent === agent.id && FEEDBACK_TYPES.includes(e.type) && !beforeNoteDelivery(e, byId),
+    );
     for (const e of events) {
       if (!wanted.has(triggerOf(e))) continue;
       news.push({ key: `feedback#${e.seq}`, text: `${oneLine(describeFeedback(e), 300)} (read it with stet_get_feedback)` });
     }
     if (wanted.has("note")) {
-      for (const n of await store.notes()) {
+      for (const n of notes) {
         if (n.agent !== agent.id || n.state !== "open" || n.deliveredAt) continue;
-        news.push({ key: `note:${n.id}`, text: `note ${n.id} from the reviewer on ${n.file}: "${oneLine(n.body, 160)}" (receive it with stet_sync)` });
+        // Opened again: a new alert, not the key of the first one.
+        news.push({
+          key: `note:${n.id}${n.reopenedAt ? `@${n.reopenedAt}` : ""}`,
+          text: `note ${n.id} from the reviewer on ${n.file}: "${oneLine(n.body, 160)}" (receive it with stet_sync)`,
+        });
       }
     }
     // Once per base the agent is on: the user's saved edits may change the review base often.
     if (status.syncNeeded) {
       // A save, unless main moved on (a commit or pull) since the agent's base: its parent is
       // the main commit it was built on, or it is that commit itself.
-      const head = await repo.tryRun(["rev-parse", "-q", "--verify", `refs/heads/${cfg.mainBranch}`]);
+      const head = mainHead;
       const parent = await repo.tryRun(["rev-parse", "-q", "--verify", `${status.agent.baseCommit}^1`]);
       const mainMoved = head !== status.agent.baseCommit && head !== parent;
       const kind = !mainMoved && cfg.shareEdits === "saved" ? "save" : "document";
@@ -178,16 +198,17 @@ export class InboxWriter {
 
   private async append(worktree: string, news: Omit<InboxLine, "at">[]): Promise<InboxLine[]> {
     if (this.done) return []; // stopped meanwhile: leave the workspace alone
-    if (!this.keys) {
-      // Keys already in the file (an earlier session, or another server for the same workspace).
-      const old = (await readInside(worktree, INBOX_FILE))?.toString("utf8") ?? "";
-      this.keys = new Set(
-        old
-          .split("\n")
-          .map((l) => parseInboxLine(l)?.key)
-          .filter((k): k is string => !!k),
-      );
-    }
+    if (!news.length) return [];
+    // Keys already in the file, read again each time: another server for the same workspace (a
+    // second session) may have written the same news since (release readiness 0d3e305).
+    const old = (await readInside(worktree, INBOX_FILE))?.toString("utf8") ?? "";
+    this.keys = new Set([
+      ...(this.keys ?? []),
+      ...old
+        .split("\n")
+        .map((l) => parseInboxLine(l)?.key)
+        .filter((k): k is string => !!k),
+    ]);
     const at = new Date().toISOString();
     const lines = news.filter((n) => !this.keys!.has(n.key)).map((n) => ({ at, ...n }));
     if (!lines.length) return [];
@@ -219,22 +240,40 @@ export async function findInbox(cwd: string): Promise<string | null> {
   }
 }
 
+/** Where `stet watch` keeps how far it has read the inbox, next to it. */
+export const INBOX_READ_FILE = ".stet/inbox.read";
+
 /**
  * Lines appended to `path` from now on, as they arrive (the file may not exist yet).
  * With `once`, ends after the first batch: lines written within `settle` ms of each other.
+ * With `resume`, starts where the last run that used it stopped reading (kept in
+ * `.stet/inbox.read`), so lines written between two `--once` runs aren't missed (release
+ * readiness 0d3e305). Ends with a `removed` line when the workspace is deleted.
  */
 export async function* followInbox(
   path: string,
-  opts: { once?: boolean; poll?: number; settle?: number; signal?: AbortSignal } = {},
+  opts: { once?: boolean; poll?: number; settle?: number; signal?: AbortSignal; resume?: boolean } = {},
 ): AsyncGenerator<InboxLine> {
   const poll = opts.poll ?? 500;
   const settle = opts.settle ?? 300;
   const sizeNow = async () => (await stat(path).catch(() => null))?.size ?? 0;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  let offset = await sizeNow();
+  const workspace = dirname(dirname(path));
+  const cursor = join(workspace, INBOX_READ_FILE);
+  const saved = opts.resume ? Number.parseInt((await readFile(cursor, "utf8").catch(() => "")).trim(), 10) : Number.NaN;
+  const size0 = await sizeNow();
+  let offset = Number.isInteger(saved) && saved >= 0 && saved <= size0 ? saved : size0;
+  const remember = async () => {
+    if (opts.resume) await writeFile(cursor, `${offset}\n`).catch(() => undefined);
+  };
   let got = 0;
   let lastAt = 0;
   while (!opts.signal?.aborted) {
+    // The workspace deleted (archived with its folder): nothing will arrive any more.
+    if (!(await pathExists(workspace))) {
+      yield { at: new Date().toISOString(), key: "removed", text: "this workspace was deleted: stop working here" };
+      return;
+    }
     const size = await sizeNow();
     if (size < offset) offset = 0; // replaced or emptied: read it from the start
     if (size > offset) {
@@ -254,6 +293,7 @@ export async function* followInbox(
       } finally {
         await fh.close();
       }
+      await remember();
     }
     if (opts.once && got && Date.now() - lastAt >= settle) return;
     await sleep(got && opts.once ? Math.min(poll, settle) : poll);

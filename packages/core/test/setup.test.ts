@@ -154,6 +154,10 @@ describe("the project's language", () => {
     expect(languageCounts(["a.typ", "b.typ", "old.tex"], files)).toEqual({ latex: 1, typst: 2 });
     expect(detectLanguage(["a.typ", "b.typ", "old.tex"], files)).toBe("typst");
     expect(detectLanguage(["a.typ", "old.tex"], files)).toBe("latex");
+    // LaTeX wins only a tie it is part of (release readiness 0d3e305).
+    const mixed = ["a.typ", "b.typ", "A.lean", "B.lean", "old.tex"];
+    expect(["typst", "lean"]).toContain(detectLanguage(mixed, files));
+    expect(detectLanguage(["a.typ", "b.typ", "A.lean", "x.tex", "y.tex"], files)).toBe("latex");
     const { stet } = await setup({ "main.typ": "= Hi\n", "old.tex": "x\n" });
     expect((await stet.config()).language).toBe("latex");
     await (await import("../src/service.js")).Stet.init(stet.mainPath, { language: "typst" });

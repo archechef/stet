@@ -1,6 +1,6 @@
 /** Stet service layer (spec §7, §12.1). All frontends go through this class. */
 import { createHash } from "node:crypto";
-import { readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { lstat, readFile, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { anchorNear, type Neighbour, type Span } from "./anchor.js";
 import type { FileChange, FileView, TextFile } from "./apply.js";
@@ -14,6 +14,7 @@ import { addToLibrary, type LibraryProfile, libraryModule, readLibrary } from ".
 import {
   type Accepted,
   type Agent,
+  beforeNoteDelivery,
   type Changeset,
   compareItemIds,
   FEEDBACK_TYPES,
@@ -32,7 +33,7 @@ import {
 } from "./model.js";
 import type { DeliveredNote } from "./notes.js";
 import { pathExists, samePath } from "./paths.js";
-import { fileMode, inspect, prepare, readInside, replaceFile, type Target, UnsafePathError } from "./safefs.js";
+import { fileMode, inspect, prepare, readInside, replaceFile, type Target, UnsafePathError, writeInside } from "./safefs.js";
 import { Agents } from "./service/agents.js";
 import { ReviewBase } from "./service/base.js";
 import { now } from "./service/common.js";
@@ -417,17 +418,22 @@ export class Stet {
 
   /** Add a language's build files to the project's .gitignore (`buildFilesToIgnore`); returns the lines added. */
   async ignoreBuildFiles(profileId: string): Promise<string[]> {
-    const lines = await this.buildFilesToIgnore(profileId);
-    if (!lines.length) return [];
-    const name = this.installedProfile(await this.config(), profileId).name.replace(/[\r\n]+/g, " ");
-    const path = join(this.mainPath, ".gitignore");
-    const old = await readFile(path, "utf8").catch((e) => {
-      if (e?.code === "ENOENT") return "";
-      throw e;
+    // Under the lock, read and written through the link-safe helpers as every file Stet writes in
+    // the project (SECURITY.md; release readiness 0d3e305): a .gitignore that is a link isn't
+    // followed out of the project, and two of these at once don't lose each other's lines.
+    return this.store.withLock(async () => {
+      const lines = await this.buildFilesToIgnore(profileId);
+      if (!lines.length) return [];
+      const name = this.installedProfile(await this.config(), profileId).name.replace(/[\r\n]+/g, " ");
+      const read = await readInside(this.mainPath, ".gitignore");
+      // There but not readable as a file of the project (a link, a folder): never replaced.
+      if (!read && (await lstat(join(this.mainPath, ".gitignore")).catch(() => null)))
+        throw new StetError(`The project's .gitignore isn't a plain file Stet can read (a link?). Add these lines to it yourself:\n${lines.join("\n")}`);
+      const old = read?.toString("utf8") ?? "";
+      const sep = !old ? "" : old.endsWith("\n") ? "\n" : "\n\n";
+      await writeInside(this.mainPath, ".gitignore", `${old}${sep}# Build files of ${name} (written by Stet)\n${lines.join("\n")}\n`);
+      return lines;
     });
-    const sep = !old ? "" : old.endsWith("\n") ? "\n" : "\n\n";
-    await writeFile(path, `${old}${sep}# Build files of ${name} (written by Stet)\n${lines.join("\n")}\n`);
-    return lines;
   }
 
   config(): Promise<StetConfig> {
@@ -975,13 +981,7 @@ export class Stet {
       const agent = await this.agentOps.requireAgent(agentId);
       const all = await this.store.events(agent.feedbackCursor);
       const notes = new Map((await this.store.notes()).map((n) => [n.id, n]));
-      // Note events before the note was delivered are part of the delivery itself (§7.8).
-      const early = (e: StetEvent) => {
-        if (e.type !== "note_comment" && e.type !== "note_resolved" && e.type !== "note_reopened") return false;
-        const n = notes.get(e.data.note);
-        return !n?.deliveredAt || e.at <= n.deliveredAt;
-      };
-      const mine = all.filter((e) => e.agent === agentId && FEEDBACK_TYPES.includes(e.type) && !early(e));
+      const mine = all.filter((e) => e.agent === agentId && FEEDBACK_TYPES.includes(e.type) && !beforeNoteDelivery(e, notes));
       if (opts.ack !== false && all.length) {
         agent.feedbackCursor = all[all.length - 1]!.seq;
         await this.store.putAgent(agent);
@@ -1065,6 +1065,11 @@ export class Stet {
   /** {@link Agents.agentFiles} */
   agentFiles(...a: Parameters<Agents["agentFiles"]>): ReturnType<Agents["agentFiles"]> {
     return this.agentOps.agentFiles(...a);
+  }
+
+  /** {@link Agents.unsubmittedWork} */
+  unsubmittedWork(...a: Parameters<Agents["unsubmittedWork"]>): ReturnType<Agents["unsubmittedWork"]> {
+    return this.agentOps.unsubmittedWork(...a);
   }
 
   /** {@link Agents.unsubmittedFiles} */

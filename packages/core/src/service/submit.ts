@@ -1,5 +1,5 @@
 /** Submit and sync (§7.2, §7.6, §6.3, §6.4): an agent's work made into changes, and replayed onto the review base. */
-import { alreadyMade, captureContext, chainInsertions } from "../anchor.js";
+import { alreadyMade, anchor, captureContext, chainInsertions } from "../anchor.js";
 import { applyItems, overlaps } from "../apply.js";
 import type { StetConfig } from "../config.js";
 import { StetError } from "../errors.js";
@@ -349,7 +349,21 @@ export class Submission {
 
     // Create items.
     // A rejection right after a failed accept is about applying, not the change: it doesn't count.
-    const rejected = new Map(allItems.filter((i) => i.status === "rejected" && !i.acceptFailed).map((i) => [i.fingerprint, i]));
+    const rejected = new Map<string, Item[]>();
+    for (const i of allItems) if (i.status === "rejected" && !i.acceptFailed) rejected.set(i.fingerprint, [...(rejected.get(i.fingerprint) ?? []), i]);
+    /**
+     * The rejected change a new one repeats: the same change, and at the same place. The same
+     * word change elsewhere in the file is another change: a rejection with a reason about one
+     * passage rejected it, by any agent (release readiness 0d3e305).
+     */
+    const repeatOf = async (item: Item, bt: string): Promise<Item | undefined> => {
+      for (const prev of rejected.get(item.fingerprint) ?? []) {
+        if (item.kind !== "modify") return prev;
+        const at = anchor(prev, bt, await this.stet.refText(prev));
+        if (at && at.start <= item.range.end && item.range.start <= at.end) return prev;
+      }
+      return undefined;
+    };
     const [csId] = await this.stet.store.allocate("changeset");
     // Changes are numbered within their round (submission): 12.1, 12.2, …
     const ids = fresh.map((_, k) => itemId(csId!, k + 1));
@@ -383,7 +397,7 @@ export class Submission {
         history: [{ at: now(), status: "pending", by: "agent" }],
         thread: [],
       };
-      const prev = rejected.get(item.fingerprint);
+      const prev = await repeatOf(item, bt);
       if (prev) {
         this.stet.setStatus(item, "rejected", "stet", `repeat of ${prev.id}`);
         result.repeats.push(item.id);

@@ -48,6 +48,19 @@ describe("a commit with accepted changes dropped from main (test report v0.14, D
     expect(read(repo, "main.tex")).toContain("the task");
   });
 
+  it("notices a reset right after an accept's own commit, before anything else ran (release readiness 0d3e305, P1)", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "main.tex", "the problem", "the task");
+    const { items } = await stet.submit("a", { title: "t" });
+    expect((await stet.accept([items[0]!.id], { commit: true })).committed).toBeTruthy();
+    git(repo, "reset", "-q", "--hard", "HEAD~1");
+    await stet.missingFromBase();
+    const it = (await stet.getItem(items[0]!.id))!;
+    expect(it.status).toBe("pending");
+    expect(it.resolution).toBeFalsy();
+  });
+
   it("makes it uncommitted again when the working copy still has it (git reset --mixed)", async () => {
     const { stet, repo } = await setup({ "main.tex": PAPER });
     const { worktree: wt } = await stet.newAgent("a");

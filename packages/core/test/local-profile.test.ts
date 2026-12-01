@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -153,6 +153,14 @@ it("is made the project's language on import or later, and offers its build file
   expect(read(repo, ".gitignore")).toBe("*.prfc\n\n# Build files of Proofs (written by Stet)\n_out/\n/main.pdf\n");
   expect(await stet.buildFilesToIgnore("proofs")).toEqual([]);
   expect(await stet.ignoreBuildFiles("proofs")).toEqual([]);
+  // A .gitignore that is a link out of the project is neither followed nor replaced (release readiness 0d3e305).
+  const outside = join(outsideDir(), "ignore");
+  writeFileSync(outside, "mine\n");
+  rmSync(join(repo, ".gitignore"));
+  symlinkSync(outside, join(repo, ".gitignore"));
+  await expect(stet.ignoreBuildFiles("proofs")).rejects.toThrow(/isn't a plain file/);
+  expect(readFileSync(outside, "utf8")).toBe("mine\n");
+  expect(lstatSync(join(repo, ".gitignore")).isSymbolicLink()).toBe(true);
 
   // A profile without examples for agents can't be the language: nothing is installed.
   await expect(stet.importProfile(join(dir, "notes.mjs"), { use: true })).rejects.toThrow("can't be the project's language");

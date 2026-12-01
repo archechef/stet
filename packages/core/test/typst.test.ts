@@ -1140,3 +1140,26 @@ describe("labels, references and files read in (test report 5e4c6af)", () => {
     expect(read(wt, "chapters/one.typ")).toContain("../figures/x.png");
   });
 });
+
+describe("a Typst file renamed with the include that reads it (release readiness 0d3e305, P1)", () => {
+  for (const [from, to] of [
+    ["chapter one.typ", "chapter  one.typ"],
+    ["old.typ", "new.typ"],
+  ]) {
+    it(`links ${JSON.stringify(from)} → ${JSON.stringify(to)} with the include`, async () => {
+      const main = `= Paper\n\n#include "${from}"\n`;
+      const { stet, repo } = await setup({ "main.typ": main, [from!]: "== One\n\nThe first chapter.\n" });
+      const { worktree: wt } = await stet.newAgent("a");
+      git(wt, "mv", from!, to!);
+      write(wt, "main.typ", main.replace(from!, to!));
+      const r = await stet.submit("a", { title: "Rename the chapter" });
+      expect(r.items.map((i) => i.kind).sort()).toEqual(["modify", "rename-file"]);
+      const g = r.groups.find((x) => x.kind === "linked")!;
+      expect(g?.items.sort()).toEqual(r.items.map((i) => i.id).sort());
+      // Accepted together, the include names the file that is there.
+      await stet.accept(g.items, { commit: false });
+      expect(read(repo, "main.typ")).toContain(`#include "${to}"`);
+      expect(read(repo, to!)).toContain("The first chapter.");
+    });
+  }
+});

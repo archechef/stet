@@ -82,6 +82,17 @@ export function triggerOf(e: { type: EventType; data?: Record<string, unknown> }
   }
 }
 
+/**
+ * A note's comment, resolution or reopening from before the note reached the agent: part of the
+ * delivery itself (§7.8), not feedback. The feedback and the inbox alerts both leave them out: a
+ * comment on an undelivered note woke the agent for feedback that had nothing (release readiness 0d3e305).
+ */
+export function beforeNoteDelivery(e: StetEvent, notes: ReadonlyMap<string, Note>): boolean {
+  if (e.type !== "note_comment" && e.type !== "note_resolved" && e.type !== "note_reopened") return false;
+  const n = notes.get(e.data?.note);
+  return !n?.deliveredAt || e.at <= n.deliveredAt;
+}
+
 export const GROUP_KINDS = ["atomic", "linked", "related"] as const;
 export type GroupKind = (typeof GROUP_KINDS)[number];
 export const isGroupKind = (s: string): s is GroupKind => (GROUP_KINDS as readonly string[]).includes(s);
@@ -351,6 +362,8 @@ export interface Note {
   state: "open" | "resolved";
   /** When the agent received it (at a sync); null until then. */
   deliveredAt: string | null;
+  /** When the reviewer last opened it again: a new alert for an agent that wasn't given it yet. */
+  reopenedAt?: string;
   /** Replies after the note itself. */
   thread: ThreadEntry[];
 }

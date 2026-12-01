@@ -31,6 +31,7 @@ export class AgentFiles {
   static async open(main: Repo, commonDir: string, agent: Agent): Promise<AgentFiles> {
     // Still verified, so a tampered workspace is reported clearly (not for the git calls below).
     const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
+    await AgentFiles.restoreBranch(main, gitDir, agent);
     const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
     if (head !== `ref: refs/heads/${agent.branch}`) {
       throw new StetError(
@@ -39,6 +40,24 @@ export class AgentFiles {
     }
     const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
     return new AgentFiles(main, commonDir, agent, gitDir, config);
+  }
+
+  /**
+   * The agent's branch, put back where Stet last left it when something else deleted it: Jujutsu
+   * deletes the bookmarks of a change the reviewer abandons, the agent's among them when it was
+   * created from that change, and leaves its workspace detached there (release readiness 0d3e305).
+   * Only to the commit Stet recorded, and only while the workspace is on it: nothing of the
+   * agent's is moved or lost.
+   */
+  private static async restoreBranch(main: Repo, gitDir: string, agent: Agent): Promise<void> {
+    const ref = `refs/heads/${agent.branch}`;
+    if (await main.revParse(ref)) return;
+    const recorded = [agent.syncing?.tip, agent.lastTip].filter((t): t is string => !!t);
+    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    const at = head === `ref: ${ref}` ? recorded.find(Boolean) : recorded.find((t) => t === head);
+    if (!at || !(await main.revParse(`${at}^{commit}`))) return;
+    await main.run(["update-ref", "-m", "stet: restore the agent branch", ref, at, ""]);
+    if (head !== `ref: ${ref}`) await replaceFile(join(gitDir, "HEAD"), `ref: ${ref}\n`);
   }
 
   get branchRef(): string {

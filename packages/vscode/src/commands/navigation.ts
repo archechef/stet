@@ -1,5 +1,5 @@
 /** Showing a change: in its file, and as a plain diff (`stet-diff:` documents). */
-import { foldPath, isLiveItem, pathExists } from "@stet/core";
+import { foldPath, type Item, isLiveItem, pathExists, printable } from "@stet/core";
 import * as vscode from "vscode";
 import { announce } from "../announce.js";
 import { inProject } from "../comments.js";
@@ -23,7 +23,8 @@ export class Navigation {
     if (!t) return;
     const { project: p, item } = t;
     this.ext.replies.markRead(p, item);
-    if (item.kind !== "modify") return this.showDiff({ project: p, node: { type: "item", item, parent: "" } } satisfies El);
+    // Focus stays where it was asked to (the Review panel, for j/k there) also for whole-file changes.
+    if (item.kind !== "modify") return this.showDiff({ project: p, node: { type: "item", item, parent: "" } } satisfies El, undefined, preserveFocus);
     const uri = p.fileUri(item.file);
     if (!(await pathExists(uri.fsPath))) return void vscode.window.showWarningMessage(`${item.file} does not exist in your project.`);
     const doc = await vscode.workspace.openTextDocument(uri);
@@ -59,7 +60,7 @@ export class Navigation {
     return groups.all.find(text)?.viewColumn ?? vscode.ViewColumn.Beside;
   }
 
-  async showDiff(arg: unknown, all?: unknown): Promise<void> {
+  async showDiff(arg: unknown, all?: unknown, preserveFocus = false): Promise<void> {
     const t = await this.ext.targetItem(arg);
     if (!t) return;
     this.ext.reviewing.onlyOne("Diff", t.item, arg, all);
@@ -83,6 +84,7 @@ export class Navigation {
       const right = ReviewFiles.uriFor(p, item.file, ids);
       return void (await vscode.commands.executeCommand("vscode.diff", this.diffLeft(p, item.file), right, title, {
         preview: true,
+        preserveFocus,
         viewColumn: this.columnFor(right),
       }));
     }
@@ -90,6 +92,7 @@ export class Navigation {
     const mk = (side: string) => vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${item.file}`, query: `${key}&id=${item.id}&side=${side}` });
     await vscode.commands.executeCommand("vscode.diff", mk("before"), mk("after"), `${item.id} ${item.file}${inProject(p)} (current ↔ proposed)`, {
       preview: true,
+      preserveFocus,
       viewColumn: this.columnFor(mk("after")),
     });
   }
@@ -124,7 +127,7 @@ export class Navigation {
     const item = p && this.ext.model(p).item(q.get("id") ?? "");
     if (!p || !item) return "";
     const after = q.get("side") === "after";
-    if (item.kind === "binary") return `(binary file ${item.file})`;
+    if (item.kind === "binary") return binarySide(item, after);
     if (item.kind !== "modify") return after ? item.newText : item.oldText;
     if (!isLiveItem(item)) {
       const { before, after: rest } = item.context;
@@ -138,4 +141,20 @@ export class Navigation {
     if (!span) return text + "\n% Stet: this change could not be located in the current text.\n";
     return text.slice(0, span.start) + item.newText + text.slice(span.end);
   }
+}
+
+/**
+ * A side of a whole-file change to a file that isn't UTF-8 text. Text with a few bytes that aren't
+ * UTF-8 is shown, those bytes marked ⟨0x..⟩ and invisible characters made visible, so it can be
+ * read before it is approved: both sides said only "(binary file)" (release readiness 0d3e305, P1).
+ * A binary file says whether it is added, deleted or replaced, and which version this side is.
+ */
+export function binarySide(item: Pick<Item, "file" | "oldBlob" | "newBlob" | "shownText">, after: boolean): string {
+  const text = item.shownText?.[after ? "new" : "old"];
+  const note = "(Not UTF-8 text: bytes that aren't UTF-8 are shown as ⟨0x..⟩; accepting writes the file byte for byte.)\n\n";
+  if (item.shownText) return text === null || text === undefined ? note : note + printable(text);
+  const blob = after ? item.newBlob : item.oldBlob;
+  const how = !item.oldBlob ? "added" : !item.newBlob ? "deleted" : "replaced";
+  if (!blob) return `(binary file ${item.file}: ${after ? "deleted" : "not there before"})`;
+  return `(binary file ${item.file}, ${how}: ${after ? "proposed" : "current"} version ${blob.slice(0, 12)})`;
 }

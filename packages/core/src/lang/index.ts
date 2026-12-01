@@ -99,8 +99,12 @@ export function languageCounts(paths: string[], files: FilePatterns, scope?: Pro
  */
 export function detectLanguage(paths: string[], files: FilePatterns, scope?: ProfileScope): string {
   const counts = Object.entries(languageCounts(paths, files, scope)).sort((a, b) => b[1] - a[1]);
-  if (!counts.length || (counts.length > 1 && counts[0]![1] === counts[1]![1] && counts.some(([id]) => id === DEFAULT_LANGUAGE))) return DEFAULT_LANGUAGE;
-  return counts[0]![0];
+  if (!counts.length) return DEFAULT_LANGUAGE;
+  // LaTeX only among the languages tied for the most files: two Typst, two Lean and one LaTeX
+  // file were set up as LaTeX (release readiness 0d3e305).
+  const lead = counts.filter(([, n]) => n === counts[0]![1]);
+  if (lead.length > 1 && lead.some(([id]) => id === DEFAULT_LANGUAGE)) return DEFAULT_LANGUAGE;
+  return lead[0]![0];
 }
 
 /** Does a change to this file have a PDF preview (by its name alone, for front ends)? */

@@ -378,12 +378,22 @@ function isKeyEdit(oldText: string, newText: string): boolean {
   return (whole(oldText) || !oldText.trim()) && (whole(newText) || !newText.trim()) && (whole(oldText) || whole(newText));
 }
 
-/** Code spans and fenced code: their spaces are content. */
+/**
+ * Spaces that are content: in code spans and fenced code; two or more before a line break (a hard
+ * break); and the line break and indentation before a list item (how deep it is nested). The last
+ * two were taken for reflow, and a submission of them alone had "nothing new" (release readiness
+ * 0d3e305).
+ */
 function verbatim(text: string): (t: Token) => boolean {
   const spans: [number, number][] = [];
   tokenize(text, spans);
-  if (!spans.length) return () => false;
-  return (t) => spans.some(([a, b]) => t.start >= a && t.start < b);
+  const structural = (t: Token) => {
+    if (t.type !== "ws") return false;
+    if (/ {2,}\n/.test(t.text)) return true;
+    const end = t.start + t.text.length;
+    return t.text.includes("\n") && LIST_MARKER.test(text.slice(end, end + 12));
+  };
+  return (t) => structural(t) || spans.some(([a, b]) => t.start >= a && t.start < b);
 }
 
 export const MARKDOWN_SYNTAX: SyntaxRules = {
@@ -477,8 +487,16 @@ function labelsDefined(text: string): Map<string, number> {
 function labelsUsed(text: string): Map<string, number> {
   const c = withoutCode(text);
   const keys: string[] = [];
-  for (const m of c.matchAll(/\]\(\s*<?[^)\s#>]*#([^)\s>]+)>?(?:\s+["'(][^)]*)?\)/g)) keys.push(`#${decode(m[1]!)}`);
-  for (const m of c.matchAll(/\shref\s*=\s*["'][^"'#]*#([^"']+)["']/g)) keys.push(`#${decode(m[1]!)}`);
+  // `#setup-1` is the second heading "Setup" to renderers that number repeated anchors (GitHub,
+  // VS Code): also a use of `#setup`, as the heading's own change, seen without the rest of the
+  // document, defines that (release readiness 0d3e305).
+  const anchor = (a: string) => {
+    keys.push(`#${a}`);
+    const repeated = /^(.+)-\d+$/.exec(a);
+    if (repeated) keys.push(`#${repeated[1]}`);
+  };
+  for (const m of c.matchAll(/\]\(\s*<?[^)\s#>]*#([^)\s>]+)>?(?:\s+["'(][^)]*)?\)/g)) anchor(decode(m[1]!));
+  for (const m of c.matchAll(/\shref\s*=\s*["'][^"'#]*#([^"']+)["']/g)) anchor(decode(m[1]!));
   for (const m of c.matchAll(/\[\^([^\]\s]+)\](?!:)/g)) keys.push(`[^${m[1]}]`);
   // `[text][ref]`, `[ref][]` and `[ref]` (a shortcut: whatever a definition defines).
   for (const m of c.matchAll(/(?<![\]\\])\[((?:[^\]\n\\]|\\.)+)\](?:\[([^\]\n]*)\])?(?![(:[])/g)) {
