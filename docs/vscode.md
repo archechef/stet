@@ -1,8 +1,78 @@
 # Stet for VS Code — user guide
 
-The Stet extension lets you review AI-proposed changes to a LaTeX, Typst or Lean project entirely from VS Code. AI agents (Claude, Codex, …) work in their own *agent workspace* folder and never touch your files. Each change they propose appears in VS Code, and it reaches your document only when you accept it.
+The Stet extension lets you check changes that an AI suggests for your LaTeX, Typst or Lean project, entirely in VS Code. The AI (an *agent*, such as Claude or Codex) works on its own copy of the project and never touches your files. Each change it suggests appears in VS Code, and it reaches your document only when you accept it.
 
 You don't need the command line or Node.js for any of this.
+
+New here? Read the [quick tour](#a-quick-tour) first. Unfamiliar words are in the [word list](#words-used-in-this-guide).
+
+---
+
+## A quick tour
+
+**1. Set up.** Open your project folder, click the **Stet** icon ①, then **Set up project** ②.
+
+<img src="images/vscode-setup.png" width="428" alt="The Stet icon (1) at the left edge and the Set up project button (2)">
+
+**2. Create the agent's copy.** Click **New agent workspace** ③, then open the new folder in your agent and ask it for changes.
+
+<img src="images/vscode-new-agent.png" width="428" alt="The New agent workspace button (3)">
+
+**3. Review.** The agent's changes appear in your window:
+
+![A review in VS Code with six numbered places](images/vscode-review.png)
+
+| | Where | What it is for |
+|---|---|---|
+| ① | **Stet icon**, in the activity bar | Opens the Stet panel. The number counts pending changes. |
+| ② | **Stet panel** | All pending changes. Click one to jump to it; ✓ accepts, ✗ rejects. |
+| ③ | **The change in your text** | Struck through in red: old. Green (grey with word wrap on): new. |
+| ④ | **Buttons above the change** | **Accept**, **Reject…**, **More…** |
+| ⑤ | **Finish review** | Saves what you accepted as one commit. Shown once there is something to save. |
+| ⑥ | **View options** | Switches for what is shown and how. |
+
+---
+
+## Words used in this guide
+
+**Stet and AI**
+
+| Word | Meaning |
+|---|---|
+| **Agent** | The AI assistant that edits your text (Claude, Codex, …). |
+| **Agent workspace** | The agent's own copy of your project, in a separate folder. |
+| **Change** | One suggested edit that you accept or reject. |
+| **Round** | The changes an agent hands in at one time. |
+| **Group** | Changes that belong together (*linked* or *related*, see §4.1). |
+| **Pending** | Not decided yet. |
+| **Stale** | The text the change was meant for has since changed, so it no longer fits. |
+| **Rationale** | The agent's reason for a change. |
+| **Thread** | The conversation about one change or passage. |
+| **Sync** | The agent updating its copy to your latest text. |
+
+**VS Code**
+
+| Word | Meaning |
+|---|---|
+| **Activity bar** | The narrow strip of icons at the left edge of the window. |
+| **Panel, view** | A part of the window. *Stet panel* is the list next to the activity bar. |
+| **Editor** | Where your file's text is. |
+| **Status bar** | The thin line at the bottom of the window. |
+| **Gutter** | The margin next to the line numbers. |
+| **Hover** | Rest the mouse on something; a pop-up appears. |
+| **CodeLens** | The small clickable line above a piece of text; here, **Accept · Reject… · More…**. |
+| **Command Palette** | A search box for every command: **Ctrl+Shift+P** (Cmd+Shift+P on macOS). |
+| **Diff** | Two versions of a text side by side, with the differences marked. |
+
+**git** (the version-history tool that Stet is built on; you don't need to know it)
+
+| Word | Meaning |
+|---|---|
+| **Repository** | A project folder whose history git keeps. |
+| **Commit** | One saved version in that history. |
+| **Branch** | A separate line of versions; each agent has its own. |
+| **Push** | Uploading your commits, for example to Overleaf or GitHub. |
+| **Hook** | A check git runs by itself before doing something. |
 
 ---
 
@@ -15,7 +85,7 @@ You don't need the command line or Node.js for any of this.
 - VS Code 1.100 or newer
 - git 2.28 or newer (on Windows: *Git for Windows*, which Claude Code needs anyway)
 
-Node.js is optional (see [§9](#9-settings)).
+Node.js (a program for running JavaScript) is optional (see [§9](#9-settings)).
 
 **Building the `.vsix` yourself** (in the Stet repository):
 
@@ -32,17 +102,17 @@ npm run package:vscode      # → packages/vscode/stet-vscode.vsix
 1. Open the folder of your LaTeX, Typst or Lean project in VS Code.
 2. Click the **Stet** icon in the activity bar. It looks like a page with a tick.
 3. Click **Set up project**.
-   - If the folder is not a git repository yet, Stet offers, in one question, to create one and commit your current files as a starting point. If build files are there (LaTeX's `.aux` and `.log`, the PDF of your `.tex` or `.typ` files) and there is no `.gitignore`, **Commit, ignoring build files** writes a `.gitignore` for them first, so they aren't committed.
+   - If the folder is not a git repository yet, Stet offers, in one question, to create one and commit your current files as a starting point. If there are build files (files made when typesetting, such as `.aux`, `.log` and the PDF) and no `.gitignore` (the list of files git should leave out), **Commit, ignoring build files** writes a `.gitignore` for them first, so they aren't committed.
    - If git doesn't know your name and email yet (it records them with each commit), Stet asks for them first and saves them for this project only.
    - In an agent's workspace there is nothing to set up: Stet offers to open the project's window instead.
    - If the repository has no commits yet, Stet offers to commit the current files (with the same `.gitignore` offer). Stet reviews every change against your last commit.
    - A folder without any `.tex`, `.typ` or `.lean` file is probably the wrong one: Stet asks before setting it up. In a Lean project, the build files offered for `.gitignore` include Lake's `.lake/` folder.
    - Stet says which language it found (LaTeX, Typst or Lean); agents' instructions follow it. A folder with several asks which one; you can change it later with `"language"` in `.git/stet/config.json`.
    - If you have uncommitted edits, Stet says so: agents start from your last commit. Running **Set up project** again only refreshes the setup, and says so.
-   - Stet also installs git hooks that stop agent branches from being merged or pushed by accident. Existing hooks are kept and still run.
+   - Stet also installs git hooks that stop an agent's work from being merged into yours or uploaded by accident. Existing hooks are kept and still run.
 4. Stet then offers to create the first agent workspace. Until the agent proposes something, its row in the panel says *no proposals yet*, and its tooltip what to do next.
 
-Everything Stet stores lives in `.git/stet/` of your repository. It is never committed or pushed, so Overleaf and your co-authors don't see it.
+Everything Stet stores lives in the hidden `.git/stet/` folder of your project. It is never committed or pushed (see the word list), so Overleaf and your co-authors don't see it.
 
 **Overleaf:** clone the project with Overleaf's git integration and open that clone in VS Code. Nothing else is needed.
 
@@ -57,15 +127,35 @@ Every AI session works in its own workspace: a separate folder next to your proj
 2. Accept or change the suggested name (`claude-1`, `codex-1`, …).
 3. Choose what to do with the folder:
    - **Copy folder path**, then open that folder in your agent:
-     - *Claude desktop app:* Code tab → choose the folder.
+     - *Claude desktop app:* see [the steps below](#claude-code-in-the-desktop-app).
      - *Claude Code / Codex CLI:* `cd` into it and start the agent.
    - **Reveal in file manager.**
    - **Open in new VS Code window:** for agents that run inside VS Code, such as the Codex or Claude Code extensions.
 
+### Claude Code in the desktop app
+
+1. Install the [Claude desktop app](https://claude.ai/download) and sign in.
+2. In VS Code, click **New agent workspace**, choose **Claude**, keep the suggested name (`claude-1`) and choose **Copy folder path**.
+3. In the Claude app, open the **Code** tab and start a new session. Under the message box, keep **This computer** (A).
+4. Click **Choose folder** (B) and pick the folder you just copied. It is next to your project, in `<project>.stet/claude-1`. Choose that folder, **not your project folder**. If a **Worktree** box appears, leave it unticked.
+
+   <img src="images/claude-folder.png" width="625" alt="Under the message box of the Claude app: This computer (A) and Choose folder (B)">
+
+5. If Claude asks whether you trust the folder, say yes.
+6. Ask for what you want, for example *"Tighten the introduction."* The changes then appear in VS Code.
+
+There is nothing else to configure: the folder already holds the instructions and tools Claude needs. To check, ask Claude *"Which Stet tools do you have?"*; it should name tools starting with `stet_`. After you have reviewed, tell it *"Check your feedback."*
+
+**Optional: save the folder for next time.** Click **This computer** (A) under the message box and choose to create a new environment. In the window that opens, stay on **Local** (C), add the agent workspace folder with **+ Add** (D), give it a name, and click **Create environment** (E).
+
+<img src="images/claude-environment.png" width="400" alt="The New environment window: Local (C), + Add (D) and Create environment (E)">
+
+**Other platforms work similarly** (Codex, Claude Code in a terminal or inside VS Code, other agents): create a workspace for it, open that folder in the tool, and ask for changes. Details per tool: [agents.md](agents.md).
+
 **What the workspace already contains:**
 - the agent's instructions (`CLAUDE.local.md`, `AGENTS.override.md`);
-- the Stet tools for the agent (`.mcp.json`, `.codex/config.toml`);
-- guardrails (`.claude/settings.json`), which block edits outside the workspace and git commands that would bypass your review.
+- the Stet tools the agent uses to hand in changes, connected through MCP, a standard way of giving AI assistants tools (`.mcp.json`, `.codex/config.toml`);
+- safety rules (`.claude/settings.json`), which block edits outside the workspace and git commands that would get around your review.
 
 The agent needs no further setup. The first time it opens the folder, Claude asks you once to trust it.
 
@@ -101,7 +191,7 @@ claude-1                                       3 pending
 
 The panel is a tree: **agent → round → group → change.** It shows only what is still open; decided changes move to the **History** view (below).
 
-**Numbering:** each submission of an agent is a **round**, numbered in the order they arrive. Changes are numbered within their round, so change 3 of round 12 is `12.3`. The panel shows the round number on the round and just the number on each change; the full id appears in the editor's actions, hovers and messages, and is what the agent and the command line use. Changes from before this numbering keep their old ids (`S412`).
+**Numbering:** each time an agent hands in changes, that is a **round**, numbered in the order they arrive. Changes are numbered within their round, so change 3 of round 12 is `12.3`. The panel shows the round number on the round and just the number on each change; the full id appears in the editor's actions, hovers and messages, and is what the agent and the command line use. Changes from before this numbering keep their old ids (`S412`).
 
 - **Round:** one submission by the agent, with its title and rationale. Hover it to read the rationale.
 - **Group:**
@@ -132,8 +222,8 @@ The panel is a tree: **agent → round → group → change.** It shows only wha
 - **Share my edits with agents** (cloud): shown only when you have saved edits that agents don't see.
 - **Undo my last decision** (↶): shown while there is a decision of this session to undo, as `u` does.
 - **Finish review** (commit): shown only when there is something to commit. With several projects it offers only those with something to commit.
-- **View options** (gear): everything you may want to switch while you work, with a checkmark at the current choice:
-  - changes inline in the editor, actions above changes (CodeLens), going to the next change after deciding, what the left side of a diff shows;
+- **View options** (sliders icon): everything you may want to switch while you work, with a checkmark at the current choice:
+  - changes shown in your text, the buttons above changes (CodeLens), going to the next change after deciding, what the left side of a diff shows;
   - how new text is drawn (by word wrap, highlighted, or wrapping), and whether wrapping text is green too (see 4.2);
   - how long changes are shown, which of your edits agents see, and where PDF previews appear;
   - whether changes are grouped by round or by file, and how many rounds per file History shows.
@@ -159,7 +249,7 @@ Open a `.tex` or `.typ` file with pending changes:
 
 - **only what actually changes is marked:** a change may span a whole formula (math is always reviewed whole, so it can't end up half-edited), but only the symbols that differ are marked, and the new ones appear right where they go. Everything unchanged stays plain;
 - the **old text is struck through in red**, and the **new text follows in green**;
-- **with word wrap on**, the new text is drawn so that it wraps with the line (as an inlay hint). VS Code draws those in your theme's inlay-hint colour, usually grey. **View options → Proposed text in green, also when it wraps** makes them green: it sets the colour of parameter-name hints in your user settings, so other extensions' parameter hints turn green too (LaTeX files rarely have any). Untick it to undo; a value you had set before is restored. Inlay hints must be enabled (`editor.inlayHints.enabled`, on by default);
+- **with word wrap on** (long lines broken to fit the window), the new text wraps with the line. VS Code then draws it as an *inlay hint* (extra text shown but not part of the file), in your colour theme's colour for those, usually grey. **View options → Proposed text in green, also when it wraps** makes them green: it sets the colour of parameter-name hints in your user settings, so other extensions' parameter hints turn green too (LaTeX files rarely have any). Untick it to undo; a value you had set before is restored. Inlay hints must be enabled (`editor.inlayHints.enabled`, on by default);
 - **View options → New text** (the setting `stet.newTextStyle`) chooses explicitly: *highlighted* (always green, doesn't wrap) or *wraps with the line*. The default follows the word wrap setting. Toggling word wrap with Alt+Z doesn't change that setting, so if you toggle it that way, choose explicitly;
 - new text that doesn't fit there is shortened, and shown **in full in a panel directly below the change**, closed until you click its marker in the gutter. That is new text longer than the setting `stet.inlineTextLength` (no limit with word wrap on, 80 characters without, unless you set it), or longer than VS Code's own limit for inline text in that kind of file (`editor.inlayHints.maximumLength`, 43 unless set; Stet sets no limit for LaTeX, BibTeX, Typst, Lean, Markdown and plain-text files). The panel is the change's thread: you can reply to the agent from it, and close it with its collapse button. The setting `stet.longChanges` keeps these panels closed until you click the gutter marker (`collapsed`, default), opens them (`expanded`), or leaves the full text to the hover (`hover`);
 - above each change: **2.2: ✓ Accept · ✗ Reject… · ⋯ More…**. For a member of a linked group, *Accept* reads **Accept all of G1…**, **Accept part 2 of 3…** when the group has parts, or **Accept…**, and asks what to accept (see *Linked groups* below). *More…* lists every action on the change (4.3);
@@ -260,7 +350,7 @@ PDF previews are for LaTeX and Typst projects. Changes to Markdown files show re
 
 **Zoom** works like a PDF viewer: the page keeps its place in the panel, and zooming enlarges it inside. Ctrl/Cmd + wheel zooms around the mouse pointer, dragging moves the page, and when zoomed in the wheel moves it too. Double-click zooms in on a spot, or back to the whole width; the buttons above the images (−, *Fit*, +) do the same. Zoom and position stay while you flip and while you move from change to change.
 
-**What it needs:** Podman, and for LaTeX on Linux preferably TeX Live. Previews compile the agents' text in an isolated container, because LaTeX can read any file you can and copy it into the PDF. The container has no network and sees only the build folder.
+**What it needs:** Podman (a program that runs other programs in a sealed-off box, a *container*), and for LaTeX on Linux preferably TeX Live. Previews compile the agents' text in such a container, because LaTeX can read any file you can and copy it into the PDF. The container has no network and sees only the build folder.
 - **Typst:** the image brings Typst and Poppler (**Set up**, about 150 MB). Packages (`@preview/…`) come from your Typst package cache, read-only: compile the document once with Typst or Tinymist and they are there. Your installed fonts are used too. Typst stops at an error, so a change that breaks the document shows Typst's message instead of a page. The setting `preview.typstImage` names the image.
 - **Linux with a standalone TeX Live** (from tug.org): the container uses your TeX, read-only. Its image is small (**Set up**, about 150 MB: Debian, Perl and Poppler).
 - **macOS, or Linux with a distribution's TeX:** your TeX can't run in the Linux container, so the image brings its own (Debian's TeX Live with the common packages, about 1 GB). If a preview fails because a file isn't there (say `dsfont.sty`), Stet names it and asks once whether to install TeX's extra fonts (dsfont, bbm, bbold and many more, about 2 GB more); the panel offers the same as a button. Nothing is downloaded without your click. On macOS, Podman runs containers in its machine: start it once with `podman machine init` and `podman machine start`. Projects must be in your home folder, which Podman shares with its machine.
@@ -294,7 +384,7 @@ Comments and revision requests appear as threads on the change, in the editor an
 
 ### 4.5 With a screen reader or the keyboard only
 
-Stet's colours and inline text are decorations, which screen readers don't read, so review from the panel and the hovers:
+The colours and the new text shown inside your lines are only drawn on top of your file, which screen readers don't read, so review from the panel and the hovers:
 
 - **The panel** reads each change in words: "Change 2.1, replace “problem” with “task”, in main.tex line 4, pending". Rounds and groups read their titles; the status bar reads how many changes wait for you. Focus the panel with **Stet: Focus on Review View** (Command Palette).
 - **Keys in the panel** (4.3): `j`/`k` next and previous, `a` accept, `r` reject, `e` edit the wording, `c` comment, `v` revise, `d` diff, `.` every action. After a decision, `u` undoes it (press again to go further back). Selecting a change moves the editor's cursor to it.
@@ -341,7 +431,7 @@ Run **Stet: Check setup** first. It checks git, the hooks, the agent workspaces 
 
 ## 8. Security
 
-Agents can write only their own workspace folder. Your project, its `.git` folder and Stet's data are read-only to them, and Stet checks what they submit (paths, git links, ids) before using it. On macOS, Linux and WSL2 the agent tools' sandbox enforces this. On native Windows, Claude Code has no sandbox: a guard hook blocks edits and commands aimed at your project, which reliably catches mistakes, but a deliberately evasive agent (for example one following instructions hidden in a source document) can get around it. For untrusted material, run the agent in WSL2. Details: [spec.md](spec.md) §9.
+Agents can write only their own workspace folder. Your project, its `.git` folder and Stet's data are read-only to them, and Stet checks what they submit (paths, git links, ids) before using it. On macOS, Linux and WSL2 (Linux inside Windows) the agent programs enforce this with their *sandbox*, a fence around what they may touch. On Windows without WSL2, Claude Code has no sandbox: a guard hook blocks edits and commands aimed at your project, which reliably catches mistakes, but a deliberately evasive agent (for example one following instructions hidden in a source document) can get around it. For untrusted material, run the agent in WSL2. Details: [spec.md](spec.md) §9.
 
 **Restricted Mode:** Stet runs git in your project and writes accepted changes to your files, so it only works in folders you trust. If VS Code opens a folder in Restricted Mode, choose *Trust* to use Stet there.
 

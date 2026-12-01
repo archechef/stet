@@ -3,10 +3,16 @@
 *stet* (Latin, "let it stand"): the proofreader's mark for undoing an edit.
 
 **Stet lets AI agents propose changes to your LaTeX, Typst, Lean or Markdown project while you stay in control.**
-- The agents (Claude, Codex, …) work in their own copy of the project.
-- Their edits reach you as small, reviewable changes.
+- *Agents*, meaning AI assistants such as Claude or Codex, work in their own copy of the project.
+- Their edits reach you as small changes that you check one by one.
 - You accept, reject, edit or discuss each one, from VS Code or the command line.
 - Nothing touches your files until you accept it.
+
+![A review in VS Code: the list of changes at the left, and one change marked in the text](docs/images/vscode-review.png)
+
+① Stet icon · ② list of changes · ③ the change in your text (old words struck through, new words green) · ④ buttons above the change · ⑤ Finish review · ⑥ View options. The [VS Code user guide](docs/vscode.md#a-quick-tour) walks through it, and [explains the words](docs/vscode.md#words-used-in-this-guide).
+
+The same review on the command line:
 
 ```
 $ stet review
@@ -20,7 +26,7 @@ claude-1 › Round 1 (C1) Polish the introduction — Clearer terms.
 Next: stet show <id> · stet accept <id> · stet reject <id> -m <why>
 ```
 
-`1.2` is round 1, change 2; `C1` the whole round. ⛓ `G1` is a *linked* group, Stet found it itself (`[auto]`), and it comes in parts (`G1.1`, `G1.2`) that you can accept one at a time. The same review in VS Code is a tree in the Stet panel, with each change marked in your file.
+`1.2` is round 1, change 2; `C1` the whole round. ⛓ `G1` is a *linked* group, Stet found it itself (`[auto]`), and it comes in parts (`G1.1`, `G1.2`) that you can accept one at a time. (The example above is a different one from the picture.)
 
 ## Features
 
@@ -55,10 +61,10 @@ npm run package:vscode        # → packages/vscode/stet-vscode.vsix
 
 Install it in VS Code: Extensions view → `…` → *Install from VSIX…*. Coworkers only need the `.vsix` file, not Node.js or this repository.
 
-1. Open your LaTeX, Typst, Lean or Markdown project folder in VS Code, then open the **Stet** view in the activity bar and click **Set up project**.
+1. Open your LaTeX, Typst, Lean or Markdown project folder in VS Code. Click the **Stet** icon in the strip of icons at the left edge, then **Set up project**.
 2. Click **New agent workspace**, pick Claude or Codex, and open the workspace folder in that agent.
-3. Ask the agent to improve the paper. Its proposals appear in the Stet panel and inline in your `.tex` files. Keys: `a` accept, `r` reject, `e` edit, `v` revise, `c` comment, `j`/`k` next/previous.
-4. Click **Finish review** to commit everything you accepted in one commit.
+3. Ask the agent to improve the paper. Its suggestions appear in the Stet panel (the list at the left) and in your `.tex` files themselves. Keys: `a` accept, `r` reject, `e` edit, `v` revise, `c` comment, `j`/`k` next/previous.
+4. Click **Finish review** to save everything you accepted as one git commit.
 
 → [VS Code user manual](docs/vscode.md)
 

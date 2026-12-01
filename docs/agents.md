@@ -41,7 +41,7 @@ The rules, the tool configuration and the guardrails are rewritten after every s
 
 | Agent | How | Notes |
 |---|---|---|
-| **Claude desktop app** (Code tab) | Choose the workspace folder as the session's folder. | Live-tested. Claude asks once to trust the folder; the tools need no approval. |
+| **Claude desktop app** (Code tab) | Choose the workspace folder as the session's folder ([step by step](vscode.md#claude-code-in-the-desktop-app)). | Live-tested. Claude asks once to trust the folder; the tools need no approval. |
 | **Claude Code** (CLI or IDE extension) | `cd` into the workspace and start `claude`, or open the folder in VS Code with the Claude Code extension. | Same configuration as the desktop app. Covered by automated tests; a live run is still to do ([live-tests.md](live-tests.md) §B). |
 | **Codex** (CLI, app or IDE extension) | Open the workspace folder in Codex. | Codex may ask you to trust the folder so the project configuration applies. Covered by automated tests; a live run is still to do (§C). |
 | **Other agents** | Anything that edits files and can run a command. | The agent submits with `stet submit -t "<title>" -m "<rationale>"` in the workspace and reads feedback with `stet feedback` ([cli.md](cli.md) §5). |
