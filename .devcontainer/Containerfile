@@ -32,4 +32,21 @@ RUN set -eu; \
     rm -rf /tmp/typst.tar.xz "/tmp/typst-${t}-unknown-linux-musl"; \
     typst --version
 
+# Jujutsu, for working on Stet in projects that use jj on top of git: the release binary, checked
+# against the checksum GitHub publishes for it.
+ARG JJ_VERSION=0.47.1
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) t=x86_64; sum=d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7 ;; \
+      arm64) t=aarch64; sum=0f300e1576de8dabe0a9dedf0b87ae44f8accea5cf54d9a342a51061c1fb1bcd ;; \
+      *) echo "No Jujutsu release for this architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-${t}-unknown-linux-musl.tar.gz"; \
+    echo "${sum}  /tmp/jj.tar.gz" | sha256sum -c -; \
+    mkdir /tmp/jj; \
+    tar -xzf /tmp/jj.tar.gz -C /tmp/jj; \
+    install -m 755 "$(find /tmp/jj -type f -name jj | head -n 1)" /usr/local/bin/jj; \
+    rm -rf /tmp/jj.tar.gz /tmp/jj; \
+    jj --version
+
 USER node

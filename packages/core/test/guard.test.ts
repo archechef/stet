@@ -55,6 +55,22 @@ describe("guard: shell commands", () => {
       expect(bash(c), c).toBeNull();
   });
 
+  it("blocks Jujutsu, which finds the reviewer's repository from anywhere (jj support)", () => {
+    for (const c of [
+      "jj log",
+      "jj -R /home/u/paper bookmark set main -r @",
+      "cd .. && jj op restore abc",
+      "/usr/local/bin/jj new main",
+      "env JJ_CONFIG=x jj describe -m hi",
+      "echo x | xargs jj abandon",
+      "JJ_USER=a jj git push",
+      "(jj st)",
+      "jj.exe status",
+    ])
+      expect(bash(c), c).toMatch(/Jujutsu/);
+    for (const c of ["grep -n jj main.tex", "echo jj", "cat notes/jj.txt", "ls jjx", "git log --grep jj"]) expect(bash(c), c).toBeNull();
+  });
+
   it("blocks git commands that bypass review", () => {
     for (const c of [
       "git push",

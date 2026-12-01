@@ -262,7 +262,7 @@ export class ReviewBase {
    * Null if the project folder has another branch checked out.
    */
   private async workingTree(cfg: StetConfig, head: string): Promise<string | null> {
-    if ((await this.stet.projectBranch()) !== cfg.mainBranch) return null;
+    if (!(await this.stet.onMainBranch(cfg))) return null;
     if ((await this.stet.repo.revParse("HEAD")) !== head) return null;
     const dir = await mkdtemp(join(tmpdir(), "stet-share-"));
     const env = { GIT_INDEX_FILE: join(dir, "index") };

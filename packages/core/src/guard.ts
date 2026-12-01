@@ -78,6 +78,13 @@ const GIT_OPTS = String.raw`\bgit\b(?:\s+(?:-c\s+\S+|-C\s+\S+|--[\w-]+(?:=\S+)?)
 const GIT_BLOCKED = new RegExp(
   GIT_OPTS + String.raw`(push|merge|rebase|switch|worktree|update-ref|filter-branch|filter-repo|replace|symbolic-ref|submodule)\b`,
 );
+/**
+ * Jujutsu, run as a command (also by path, after `env` or `xargs`): agents work with git in their workspace, and jj finds the reviewer's
+ * repository from wherever it runs (`-R`, or a folder above), where it can move bookmarks, rewrite
+ * the reviewer's changes and restore old operations.
+ */
+const JJ =
+  /(?:^|[;&|(`{]|\$\(|\b(?:exec|command|env|sudo|xargs|nohup|time|nice|timeout\s+\S+)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*["']?(?:[^\s;&|"']*[/\\])?jj(?:\.exe)?["']?(?=\s|$|[;&|)])/i;
 const GIT_CHECKOUT = new RegExp(GIT_OPTS + String.raw`checkout\b(?![^;&|]*\s--(\s|$))`);
 const GIT_BRANCH_WRITE = /\bgit\b(?:\s+\S+)*?\s+branch\b[^;&|]*\s(-[a-zA-Z]*[fdDmMcC][a-zA-Z]*|--force|--delete|--move|--copy)\b/;
 /** Git config is shared with the user's project: writing it could make the user's git run commands. */
@@ -185,6 +192,7 @@ export function checkToolUse(input: HookInput, shown: GuardContext): string | nu
     const cmd = String(ti.command ?? "");
     const gitMsg = (what: string) =>
       `Stet: ${what} is not allowed in a proposal workspace. Submit your changes with stet_submit instead; ` + `the reviewer merges them.`;
+    if (JJ.test(cmd)) return gitMsg("Jujutsu (`jj`)") + " Use git in your workspace; jj belongs to the reviewer's project.";
     if (GIT_BLOCKED.test(cmd)) return gitMsg(`\`git ${GIT_BLOCKED.exec(cmd)![1]}\``);
     if (GIT_CHECKOUT.test(cmd)) return gitMsg("switching branches with `git checkout`") + " To discard a file's changes use `git restore <file>`.";
     if (GIT_BRANCH_WRITE.test(cmd)) return gitMsg("changing branches with `git branch`");

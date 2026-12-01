@@ -8,6 +8,7 @@ import { defaultConfig, type StetConfig } from "./config.js";
 import { notFound, StetError } from "./errors.js";
 import { gitRaw, Repo, untrustedWorktreeConfig } from "./git.js";
 import { type HookStatus, hookStatus, installHooks, uninstallHooks } from "./hooks.js";
+import { usesJj } from "./jj.js";
 import { buildIgnores, detectLanguage, documentLanguages, type LanguageProfile, languageCounts, matchesAny, profileFor, profilesFor } from "./lang/index.js";
 import { addToLibrary, type LibraryProfile, libraryModule, readLibrary } from "./lang/library.js";
 import {
@@ -284,7 +285,9 @@ export class Stet {
   /** `language`: the project's language when it is set up (else detected from its files). */
   static async init(cwd: string, opts: { mainBranch?: string; cli?: CliCommand; language?: string } = {}): Promise<Stet> {
     const { repo, mainPath, commonDir } = await Stet.locate(cwd);
-    const branch = opts.mainBranch ?? (await repo.tryRun(["symbolic-ref", "--short", "HEAD"]));
+    let branch = opts.mainBranch ?? (await repo.tryRun(["symbolic-ref", "--short", "HEAD"]));
+    // Jujutsu leaves git's HEAD detached: the usual name of its trunk bookmark, if there is one.
+    if (!branch && (await usesJj(mainPath))) for (const b of ["main", "master", "trunk"]) if (!branch && (await repo.revParse(`refs/heads/${b}`))) branch = b;
     if (!branch) throw new StetError("Can't determine the main branch (detached HEAD?). Pass --main <branch>.");
     if (!(await repo.revParse(`refs/heads/${branch}`)))
       throw new StetError(`Branch '${branch}' has no commits yet. Commit your document first, then run \`stet init\`.`);
@@ -448,9 +451,60 @@ export class Stet {
   // Helpers
 
   async mainHead(cfg: StetConfig): Promise<string> {
-    const head = await this.repo.revParse(`refs/heads/${cfg.mainBranch}`);
-    if (!head) throw new StetError(`Main branch '${cfg.mainBranch}' not found.`);
-    return head;
+    const main = await this.repo.revParse(`refs/heads/${cfg.mainBranch}`);
+    if (!main) throw new StetError(`Main branch '${cfg.mainBranch}' not found.`);
+    // With Jujutsu, the reviewer's commits after the main bookmark, until they move it, are theirs
+    // on the main line all the same: their working copy is on top of them.
+    if (!(await this.jj())) return main;
+    const head = await this.detachedHead();
+    return head && head !== main && (await this.descends(head, main)) ? head : main;
+  }
+
+  /** Whether the project folder uses Jujutsu on top of git (a `.jj` folder next to `.git`). Checked once. */
+  jj(): Promise<boolean> {
+    this.jjChecked ??= usesJj(this.mainPath);
+    return this.jjChecked;
+  }
+  private jjChecked: Promise<boolean> | undefined;
+
+  /** The commit of a detached HEAD in the project folder, from its HEAD file; null when a branch is checked out. */
+  private async detachedHead(): Promise<string | null> {
+    const head = await readFile(join(this.commonDir, "HEAD"), "utf8").catch(() => null);
+    if (head === null) return (await this.repo.tryRun(["symbolic-ref", "-q", "HEAD"])) === null ? this.repo.revParse("HEAD") : null;
+    return /^[0-9a-f]{40,64}\s*$/.test(head) ? head.trim() : null;
+  }
+
+  /** Whether commit `a` is `b` or comes after it (remembered: commits don't change). */
+  private async descends(a: string, b: string): Promise<boolean> {
+    const key = `${a} ${b}`;
+    let r = this.descent.get(key);
+    if (r === undefined) {
+      r = a === b || (await this.repo.runRaw(["merge-base", "--is-ancestor", b, a])).code === 0;
+      this.descent.set(key, r);
+    }
+    return r;
+  }
+  private descent = new Map<string, boolean>();
+
+  /**
+   * Whether the project folder works on the main branch: has it checked out, or, with Jujutsu,
+   * has its working copy on top of the main bookmark or a commit after it (git's HEAD is detached
+   * there). Accepting and finishing a review need it.
+   */
+  async onMainBranch(cfg: StetConfig): Promise<boolean> {
+    const branch = await this.projectBranch();
+    if (branch !== null || !(await this.jj())) return branch === cfg.mainBranch;
+    const head = await this.detachedHead();
+    const main = await this.repo.revParse(`refs/heads/${cfg.mainBranch}`);
+    return !!head && !!main && (await this.descends(head, main));
+  }
+
+  /** Why the project folder isn't on the main branch, for messages: "on 'draft'", "on a detached HEAD". */
+  async whereProjectIs(cfg: StetConfig): Promise<string> {
+    const branch = await this.projectBranch();
+    if (branch !== null) return `on '${branch}'`;
+    if (await this.jj()) return `working on a jj change that isn't on top of the bookmark '${cfg.mainBranch}'`;
+    return "on a detached HEAD";
   }
 
   /**

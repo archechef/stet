@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { captureContext } from "../anchor.js";
 import { type AcceptFailure, applyItems, conflicts, type FileView, locate } from "../apply.js";
+import type { StetConfig } from "../config.js";
 import { itemEffect } from "../effects.js";
 import { notFound, StetError, usageError } from "../errors.js";
+import { jjCommit } from "../jj.js";
 import {
   type Accepted,
   canUndo,
@@ -45,9 +47,11 @@ export class Decisions {
   constructor(private readonly stet: Stet) {}
 
   /** Refuse to write the user's files or commit while the project folder is off the main branch. */
-  private async requireMainBranch(main: string, then: string): Promise<void> {
-    const on = await this.stet.projectBranch();
-    if (on !== main) throw new StetError(`Your project folder is on '${on ?? "a detached HEAD"}', not '${main}'. Switch back ${then}.`);
+  private async requireMainBranch(cfg: StetConfig, then: string): Promise<void> {
+    if (await this.stet.onMainBranch(cfg)) return;
+    const where = await this.stet.whereProjectIs(cfg);
+    const back = (await this.stet.jj()) ? `(\`jj new ${cfg.mainBranch}\`, or \`jj edit\` a change on top of it)` : "";
+    throw new StetError(`Your project folder is ${where}, not on '${cfg.mainBranch}'. Switch back ${then}${back ? ` ${back}` : ""}.`);
   }
 
   /** Accepted items whose changes are in the working copy but not yet committed. */
@@ -99,7 +103,7 @@ export class Decisions {
   async commitAcceptedItems(opts: { subject?: string; scope?: string } = {}): Promise<{ commit: string | null; items: Item[]; yourEdits: string[] }> {
     return this.stet.store.withLock(async () => {
       const cfg = await this.stet.config();
-      await this.requireMainBranch(cfg.mainBranch, "first");
+      await this.requireMainBranch(cfg, "first");
       await this.stet.baseOps.ensureBase(); // marks items the user already committed
       const items = (await this.uncommittedAccepted()).sort((a, b) => compareItemIds(a.id, b.id));
       const paths = [...new Set(items.flatMap((i) => [i.file, ...(i.oldFile ? [i.oldFile] : [])]))];
@@ -267,7 +271,7 @@ export class Decisions {
     for (const it of items) requirePending(it);
     const bad = items.flatMap((i) => [i.file, ...(i.oldFile !== undefined ? [i.oldFile] : [])]).filter((f) => !isSafeRepoPath(f));
     if (bad.length) throw new StetError(`Refusing to write outside the project or into its git directory: ${bad.join(", ")}`);
-    await this.requireMainBranch(cfg.mainBranch, "before accepting");
+    await this.requireMainBranch(cfg, "before accepting");
 
     // Files that take effect (a latexmkrc, .gitattributes, AGENTS.md…): only when asked for
     // explicitly.
@@ -486,6 +490,13 @@ export class Decisions {
     const repo = this.stet.repo;
     // No paths would mean every path to git (`add -A --` stages the whole working copy).
     if (!paths.length) return null;
+    if (await this.stet.jj()) {
+      // With Jujutsu, through jj: a git commit left jj's working-copy change behind as a second
+      // head, its description with it.
+      if (!(await repo.run(["status", "--porcelain", "--untracked-files=all", "--", ...paths]))) return null;
+      await jjCommit(this.stet.mainPath, paths, `${msg.subject}\n\n${body}`);
+      return this.markCommitted(items);
+    }
     // The index entries of `paths` before staging them, put back when nothing is committed: a
     // refused commit (a hook, a signing failure) leaves the index as the reviewer had it.
     const before = (await repo.run(["ls-files", "-s", "-z", "--", ...paths])).split("\0").filter(Boolean);
@@ -505,7 +516,12 @@ export class Decisions {
       const why = (r.stderr.trim() || r.stdout.toString("utf8").trim()).split("\n").slice(-5).join("\n");
       throw new StetError(`Git refused the commit, so nothing was committed${why ? `:\n${why}` : "."}`);
     }
-    const head = (await repo.revParse("HEAD"))!;
+    return this.markCommitted(items);
+  }
+
+  /** Record HEAD, the commit just made, as where `items` were committed. */
+  private async markCommitted(items: Accepted[]): Promise<string> {
+    const head = (await this.stet.repo.revParse("HEAD"))!;
     for (const it of items) {
       it.resolution.committed = head;
       await this.stet.store.putItem(it);
@@ -650,7 +666,7 @@ export class Decisions {
       );
     }
     const cfg = await this.stet.config();
-    await this.requireMainBranch(cfg.mainBranch, "before undoing");
+    await this.requireMainBranch(cfg, "before undoing");
 
     // The inverse changes: from the applied text back to the old one. Each is found against its
     // base with what is accepted there made (this change, and the other accepted ones not

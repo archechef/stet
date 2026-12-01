@@ -122,17 +122,29 @@ export async function doctor(cwd: string): Promise<DoctorCheck[]> {
       fix: `Edit mainBranch in ${join(stet.store.root, "config.json")}`,
     });
   else {
-    const current = await stet.repo.tryRun(["symbolic-ref", "--short", "HEAD"]);
+    const jj = await stet.jj();
     add(
-      current === cfg.mainBranch
-        ? { name: "main branch", status: "ok", message: `'${cfg.mainBranch}' is checked out in ${located.mainPath}` }
+      (await stet.onMainBranch(cfg))
+        ? {
+            name: "main branch",
+            status: "ok",
+            message: jj
+              ? `Jujutsu: your working copy is on top of the bookmark '${cfg.mainBranch}' in ${located.mainPath}`
+              : `'${cfg.mainBranch}' is checked out in ${located.mainPath}`,
+          }
         : {
             name: "main branch",
             status: "warn",
-            message: `project folder is on '${current ?? "detached HEAD"}', not '${cfg.mainBranch}'; accepting is disabled`,
-            fix: `git switch ${cfg.mainBranch}`,
+            message: `project folder is ${await stet.whereProjectIs(cfg)}, not on '${cfg.mainBranch}'; accepting is disabled`,
+            fix: jj ? `jj new ${cfg.mainBranch}` : `git switch ${cfg.mainBranch}`,
           },
     );
+    if (jj)
+      add({
+        name: "jujutsu",
+        status: "info",
+        message: `the project uses Jujutsu on top of git: Stet commits with \`jj commit\`, and agents' branches ('${cfg.agentBranchPrefix}…') show as bookmarks in jj (see “Jujutsu” in the user guide to keep them out of \`jj log\`)`,
+      });
   }
 
   const base = await stet.repo.revParse(BASE_REF);

@@ -750,6 +750,16 @@ The web UI will expose this API as REST plus Server-Sent Events on `localhost`, 
 
 ---
 
+
+## 13a. Jujutsu (colocated)
+
+A project folder with `.jj/repo` next to `.git` uses Jujutsu on top of git (`usesJj`, checked once per `Stet`). Stet keeps reading and writing through git; jj imports what changed at its next command.
+- **Main line:** git's HEAD is detached there, at the parent of jj's working copy (`@-`), and bookmarks don't move by themselves. The project is on the main branch (`onMainBranch`) when HEAD is the main bookmark or a commit after it (`git merge-base --is-ancestor`, remembered per pair); `mainHead` is then HEAD, so the review base and "your edits" start from the reviewer's last commit, not from a bookmark left behind. `stet init` picks `main`, `master` or `trunk` when HEAD is detached.
+- **Commits** for the reviewer (`autoCommit`, Finish review) go through `jj commit -m <message> -- root-file:"<path>"…` (`jjCommit`), after a `git status` of those paths finds something to commit. A git commit there left jj's working-copy change behind as a second head, with its description; `jj commit -m` gives the working copy's description to the new commit, so Stet puts it back on the remaining working copy. jj runs no git hooks for it.
+- **Agents' branches** (`refs/heads/stet/*`) are imported by jj as bookmarks; `stet doctor` points to a `revsets.log` that hides them. `refs/stet/*` is not imported.
+- **Guard:** `jj` as a command is blocked in agent workspaces: it finds the reviewer's repository with `-R` or from a folder above, and could move bookmarks or restore operations. Agents' workspaces stay plain git worktrees.
+- **Not covered:** a jj repository without git (no `.git`), and jj workspaces (`jj workspace add`) as the project folder.
+
 ## 14. PDF previews (M5, on request)
 
 What compiles the document and finds a change on its pages is the document language's **typesetter** (§6.0; LaTeX's in `lang/latex-preview.ts`, Typst's in `lang/typst-preview.ts`); `preview/` holds the rest: settings and isolation (`env.ts`), the build cache and pages (`builder.ts`), and the words on them (`words.ts`). The steps for LaTeX:

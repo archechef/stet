@@ -23,6 +23,7 @@ With npm 11 (Node 24), `npm install` reports that some packages' install scripts
 **Then:** open the repository in VS Code and run **Dev Containers: Reopen in Container**. The first time, this builds the image and runs `npm ci` inside the container. `npm run build`, `npm test` and `npm run package:vscode` work in the container's terminal as usual.
 
 **What the container does:**
+- It has Typst and Jujutsu (`jj`) besides Node.js: the Typst preview tests and the Jujutsu tests (`jujutsu.test.ts`) run in it. Where `jj` is missing (CI), the Jujutsu tests are skipped.
 - Your user is `node` inside (`--userns=keep-id`), so files written in the repository stay yours. It has no extra privileges (`--cap-drop=ALL`, `no-new-privileges`).
 - `node_modules` (the root's and `packages/vscode`'s) and npm's cache are Podman volumes (`stet-node-modules`, `stet-node-modules-vscode`, `stet-npm-cache`), not folders in the repository on your machine. On your machine the two `node_modules` folders stay empty: the volumes are mounted on them (`initializeCommand` creates them before the container starts). `podman volume rm` removes the volumes.
 - **No pushing from inside:** git there rewrites GitHub push URLs to a scheme that doesn't exist, and your SSH agent is not passed in. Commit and tag in the container; push from your own terminal.

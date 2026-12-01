@@ -56,6 +56,12 @@ Run these in your LaTeX, Typst, Lean or Markdown project, which must be a git re
 | `stet hooks install [--force]` / `uninstall` / `status` | Manages the git hooks. Hooks you already had are kept and still run. With a custom `core.hooksPath` (e.g. husky), nothing is installed unless you pass `--force`. |
 | `stet setup claude` / `stet setup codex` `[--print]` | Optional: registers the Stet tools with Claude Code or Codex for all folders. Every agent workspace already carries its own configuration. `--print` only shows the command. |
 
+**Jujutsu:** a project that uses [Jujutsu](https://jj-vcs.github.io/jj/) on top of git (a `.jj` folder next to `.git`, made with `jj git init --colocate`) works too. What differs:
+- Stet works on the line of your main bookmark (`main` or `master`, found when you set up): accepting needs your working copy on top of it, or on top of your own commits after it. Bookmarks don't move by themselves in jj, so you don't have to move it; agents see your commits after it as well. On another line, accepting is refused until you are back (`jj new main`).
+- Stet commits accepted changes with `jj commit` (when it commits: `stet commit`, or `autoCommit`). Your working copy's description stays with your remaining edits.
+- Agents' branches (`stet/…`) show up as bookmarks in jj. To keep them out of `jj log` in this project: `jj config set --repo revsets.log '(present(@) | ancestors(immutable_heads().., 2) | present(trunk())) ~ (::bookmarks(glob:"stet/*") ~ ::@)'`.
+- Agents use git in their workspaces; Stet's guard stops them from running `jj`, which would find your repository from there.
+
 ---
 
 ## 3. Agent workspaces
