@@ -118,7 +118,7 @@ export function chainInsertions(
  * Inside changed lines, through a character diff of them; null where the offset itself changed.
  */
 type Mapper = ((offset: number, isEnd: boolean) => number | null) & {
-  /** Whether [start, end) of the target lies in text unchanged from the reference (somewhere). */
+  /** Whether [start, end) of the target lies in text unchanged from the reference (somewhere), also within changed lines. */
   unchanged(start: number, end: number): boolean;
 };
 
@@ -189,30 +189,38 @@ function buildMapper(ref: string, target: string): Mapper {
   // before a sentence you reworded, kept its place only through its context, and with enough of
   // that rewritten it could not be located.
   const hunks = new Map<number, Stretch[] | null>();
-  const inHunk = (offset: number, isEnd: boolean): number | null => {
-    // The unchanged stretches around it: the last one ending at or before it, and the next one.
-    let k = -1;
-    for (let lo = 0, hi = equal.length - 1; lo <= hi; ) {
-      const mid = (lo + hi) >> 1;
-      if (equal[mid]!.refEnd <= offset) {
-        k = mid;
-        lo = mid + 1;
-      } else hi = mid - 1;
-    }
+  /** The changed lines after unchanged stretch `k` (-1: at the start), and their character diff (null if too large). */
+  const hunk = (k: number) => {
     const prev = equal[k];
     const next = equal[k + 1];
     const r0 = prev?.refEnd ?? 0;
     const t0 = prev ? prev.tgtStart + (prev.refEnd - prev.refStart) : 0;
     const r1 = next?.refStart ?? ref.length;
     const t1 = next?.tgtStart ?? target.length;
-    if (offset < r0 || offset > r1 || r1 - r0 > HUNK_CHARS || t1 - t0 > HUNK_CHARS) return null;
     if (!hunks.has(k)) {
-      const d = diffChars(ref.slice(r0, r1), target.slice(t0, t1), { maxEditLength: HUNK_EDITS });
+      const d = r1 - r0 > HUNK_CHARS || t1 - t0 > HUNK_CHARS ? undefined : diffChars(ref.slice(r0, r1), target.slice(t0, t1), { maxEditLength: HUNK_EDITS });
       hunks.set(k, d ? stretches(d) : null);
     }
-    const inner = hunks.get(k);
-    const at = inner ? inStretches(inner, offset - r0, isEnd) : null;
-    return at === null ? null : t0 + at;
+    return { r0, t0, r1, t1, inner: hunks.get(k)! };
+  };
+  /** The last unchanged stretch ending at or before `pos` (of the reference, or with `tgt` of the target); -1 if none. */
+  const before = (pos: number, tgt: boolean) => {
+    let k = -1;
+    for (let lo = 0, hi = equal.length - 1; lo <= hi; ) {
+      const mid = (lo + hi) >> 1;
+      const s = equal[mid]!;
+      if ((tgt ? s.tgtStart + (s.refEnd - s.refStart) : s.refEnd) <= pos) {
+        k = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return k;
+  };
+  const inHunk = (offset: number, isEnd: boolean): number | null => {
+    const h = hunk(before(offset, false));
+    if (offset < h.r0 || offset > h.r1 || !h.inner) return null;
+    const at = inStretches(h.inner, offset - h.r0, isEnd);
+    return at === null ? null : h.t0 + at;
   };
   const map = (offset: number, isEnd: boolean) => {
     const at = inStretches(equal, offset, isEnd);
@@ -221,8 +229,14 @@ function buildMapper(ref: string, target: string): Mapper {
     if (offset === ref.length && isEnd !== undefined && lastEqual) return target.length;
     return inHunk(offset, isEnd);
   };
-  // Line-level only: text in a changed line is not "unchanged" for telling occurrences apart.
-  const unchanged = (start: number, end: number) => equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart));
+  // Unchanged lines, and unchanged characters of changed lines: two like sentences on one line,
+  // one reworded, had the other's words taken for the change's own (release readiness v1, P1).
+  const unchanged = (start: number, end: number) => {
+    if (equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart))) return true;
+    const h = hunk(before(start, true));
+    if (start < h.t0 || end > h.t1 || !h.inner) return false;
+    return h.inner.some((s) => h.t0 + s.tgtStart <= start && end <= h.t0 + s.tgtStart + (s.refEnd - s.refStart));
+  };
   return Object.assign(map, { unchanged });
 }
 
@@ -249,18 +263,26 @@ export function anchor(item: Anchorable, target: string, ref?: string): Span | n
  * around it as the change would leave it (`ref` with the change made). An agent whose workspace was
  * behind proposed again what the reviewer had accepted since (a proof, a clause), and syncing
  * inserted it a second time (bug report 2026-11-30). Also a passage of its own (`ADDED_CHARS` or
- * more) that `target` gained since `ref`, wherever it went: a proof the agent put in another place
- * than the one accepted. False for a deletion: its result has no text of its own to find.
+ * more) that `target` gained since `ref`, wherever it went, if it is the text of a change accepted
+ * since (`accepted`): a proof the agent put in another place than the one accepted. Not for a
+ * replacement whose old text is still at its place: the same sentence written elsewhere by the
+ * reviewer left a proposal for this place (release readiness v1, P1). False for a deletion: its
+ * result has no text of its own to find.
  */
-export function alreadyMade(item: Anchorable & { newText: string }, target: string, ref: string): boolean {
+export function alreadyMade(item: Anchorable & { newText: string }, target: string, ref: string, accepted: readonly string[] = []): boolean {
   const { start, end } = item.range;
   const added = item.newText.trim();
   if (!added || !target.includes(added) || ref.slice(start, end) !== item.oldText) return false;
-  if (added.length >= ADDED_CHARS && !ref.includes(added)) return true;
-  if (!target.includes(item.newText)) return false;
   const made = ref.slice(0, start) + item.newText + ref.slice(end);
   const range = { start, end: start + item.newText.length };
-  return findOldText({ oldText: item.newText, range, context: captureContext(made, range.start, range.end) }, target, made) !== null;
+  if (
+    target.includes(item.newText) &&
+    findOldText({ oldText: item.newText, range, context: captureContext(made, range.start, range.end) }, target, made) !== null
+  )
+    return true;
+  return (
+    added.length >= ADDED_CHARS && !ref.includes(added) && accepted.some((t) => t.includes(added)) && (!item.oldText || anchor(item, target, ref) === null)
+  );
 }
 
 /**

@@ -141,3 +141,58 @@ describe("stet preview setup --extras (core profile review db49f7d, 9)", () => {
     expect(r.err).toContain("have no extras to add");
   });
 });
+
+describe("agent refresh after an update moved the CLI (release readiness v1)", () => {
+  it("records the running command when the recorded script is gone, and writes that one", async () => {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER }, { cli: { command: "/usr/bin/node", args: ["/gone/stet-0.20.0.mjs"] } });
+    const { worktree: wt } = await s.newAgent("a");
+    const r = await stet(repo, "agent", "refresh", "a");
+    expect(r.code).toBe(0);
+    expect((await s.config()).cli).toEqual({ command: "node", args: ["stet"] });
+    const mcp = JSON.parse(readFileSync(join(wt, ".mcp.json"), "utf8"));
+    expect(mcp.mcpServers.stet).toMatchObject({ command: "node", args: ["stet", "mcp"] });
+  });
+});
+
+describe("contradicting options and stray operands (release readiness v1)", () => {
+  async function linked() {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await s.newAgent("a");
+    edit(wt, "main.tex", "the problem", "the task");
+    edit(wt, "main.tex", "$a+b=c$", "$a+b=d$");
+    const { items } = await s.submit("a", { title: "t" });
+    await s.group(
+      "a",
+      items.map((i) => i.id),
+      "linked",
+      "pair",
+      { reason: "both in one claim" },
+    );
+    return { s, repo, ids: items.map((i) => i.id) };
+  }
+
+  it("are usage errors (exit 2), and change nothing", async () => {
+    const { s, repo, ids } = await linked();
+    const head = (await s.repo.revParse("HEAD"))!;
+    for (const argv of [
+      ["accept", ...ids, "--commit", "--no-commit", "--json"],
+      ["accept", ids[0]!, "--text", "x", "--text-file", "f.txt"],
+      ["reject", ids[0]!, "--all", "--only", "--json"],
+      ["commit", "unexpected-id", "--json"],
+      ["setup", "codex", "extra", "--print"],
+    ]) {
+      const r = await stet(repo, ...argv);
+      expect(r.code, argv.join(" ")).toBe(EXIT.usage);
+    }
+    expect(read(repo, "main.tex")).toBe(PAPER);
+    expect((await s.listItems()).map((i) => i.status)).toEqual(["pending", "pending"]);
+    expect(await s.repo.revParse("HEAD")).toBe(head);
+  });
+
+  it("stet setup --print --json prints JSON", async () => {
+    const { repo } = await setup({ "main.tex": PAPER });
+    const r = await stet(repo, "setup", "codex", "--print", "--json");
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).command.slice(0, 3)).toEqual(["codex", "mcp", "add"]);
+  });
+});

@@ -18,7 +18,7 @@ function run(cmd: string, args: string[]): Promise<string | null> {
 }
 
 /**
- * Absolute path of a Node.js ≥ 20 found on PATH, or null. Only absolute PATH entries are
+ * Absolute path of a Node.js ≥ 22 found on PATH, or null. Only absolute PATH entries are
  * searched: never the current folder (Windows' `where` looks there first, so a `node.exe`
  * inside an opened project could otherwise become the runtime of the agents' tools).
  */

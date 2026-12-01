@@ -84,6 +84,18 @@ export async function main(argv: string[], io: Partial<Io> = {}): Promise<number
     if (!command) throw notFound(`Unknown command '${name}'. Run \`stet --help\`.`);
     const { opt, args } = parseFor(command, argv);
     json = !!opt.json;
+    // Checked before anything runs: a contradiction or a stray operand changed the review in a
+    // way nobody asked for (release readiness v1).
+    for (const set of command.exclusive ?? []) {
+      const given = set.filter((o) => opt[o] !== undefined && opt[o] !== false);
+      if (given.length > 1) throw usageError(`\`stet ${name}\` takes one of ${given.map((o) => `--${o}`).join(", ")}, not several.`);
+    }
+    if (command.maxArgs !== undefined && args.length > command.maxArgs)
+      throw usageError(
+        command.maxArgs === 0
+          ? `\`stet ${name}\` takes no operands (got ${args.map((a) => `'${a}'`).join(" ")}). Run \`stet --help\`.`
+          : `\`stet ${name}\` takes at most ${command.maxArgs} (got ${args.length}). Run \`stet --help\`.`,
+      );
     let stet: Stet | undefined;
     if (command.project) {
       const located = await Stet.locate(cwd);

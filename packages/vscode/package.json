@@ -1280,7 +1280,7 @@
           ],
           "default": "auto",
           "enumDescriptions": [
-            "Use Node.js (≥ 20) if it is installed, otherwise VS Code's own runtime.",
+            "Use Node.js (≥ 22) if it is installed, otherwise VS Code's own runtime.",
             "Always use Node.js from PATH.",
             "Always use VS Code's own runtime (no Node.js needed)."
           ],

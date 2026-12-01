@@ -102,6 +102,10 @@ export interface Command {
   usage: string[];
   /** The options it takes, besides --json, --help and --version. */
   options: OptionName[];
+  /** Options of which at most one may be given (`--commit` and `--no-commit`): both are a usage error, before anything changes. */
+  exclusive?: OptionName[][];
+  /** The most operands it takes: more are a usage error (`stet commit 12.3` committed the whole review). */
+  maxArgs?: number;
   /** It works on the project: opened from the current folder before it runs. */
   project?: true;
   /** The reviewer's: refused in an agent's workspace, where an agent without a sandbox could accept its own proposals. */
@@ -408,7 +412,11 @@ export const COMMANDS: Command[] = [
       if (sub === "new") {
         const kind = opt.kind ?? "other";
         if (!isAgentKind(kind)) throw usageError(`Unknown kind '${kind}' (use ${AGENT_KINDS.join(", ")}).`);
-        if (!(await stet.config()).cli) await Stet.init(cwd, { cli: self });
+        // The command recorded for agents is gone (an update installed the CLI under a new file
+        // name): this one instead, so the refresh doesn't write the missing one again.
+        const cli = (await stet.config()).cli;
+        if (!cli) await Stet.init(cwd, { cli: self });
+        else if (!existsSync(cli.args[0] ?? cli.command)) await stet.setCli(self);
         const a = await stet.newAgent(need(name, "agent name"), { kind, ...(opt.path ? { path: opt.path } : {}) });
         const launch =
           kind === "codex"
@@ -425,7 +433,11 @@ export const COMMANDS: Command[] = [
         );
       }
       if (sub === "refresh") {
-        if (!(await stet.config()).cli) await Stet.init(cwd, { cli: self });
+        // The command recorded for agents is gone (an update installed the CLI under a new file
+        // name): this one instead, so the refresh doesn't write the missing one again.
+        const cli = (await stet.config()).cli;
+        if (!cli) await Stet.init(cwd, { cli: self });
+        else if (!existsSync(cli.args[0] ?? cli.command)) await stet.setCli(self);
         const r = await stet.refreshWorkspace(need(name, "agent name"));
         return out(
           () =>
@@ -487,7 +499,8 @@ export const COMMANDS: Command[] = [
     section: "project",
     usage: ["stet setup claude|codex [--print]     register the Stet MCP server with Claude Code / Codex"],
     options: ["print"],
-    async run({ args, opt, self, out, print }) {
+    maxArgs: 1,
+    async run({ args, opt, self, out }) {
       const target = args[0];
       const server = [self.command, ...self.args, "mcp"];
       const envFlags = (flag: string) => Object.entries(self.env ?? {}).flatMap(([k, v]) => [flag, `${k}=${v}`]);
@@ -508,7 +521,7 @@ export const COMMANDS: Command[] = [
       } else throw usageError("Usage: stet setup claude|codex [--print]");
       const add = steps[1]!;
       const shown = [tool, ...add].map(winQuote).join(" ");
-      if (opt.print) return print(shown);
+      if (opt.print) return out(() => shown, { command: [tool, ...add] });
       runTool(tool, steps[0]!); // fails harmlessly when it wasn't registered yet
       const r = runTool(tool, add);
       if (!r.ok) {
@@ -738,6 +751,10 @@ export const COMMANDS: Command[] = [
     section: "review",
     usage: ["stet accept <12.3|G3|G3.2|C12>... [--force] [--confirm] [--text <t> | --text-file <f>] [--commit | --no-commit]"],
     options: ["force", "confirm", "text", "text-file", "commit", "no-commit"],
+    exclusive: [
+      ["commit", "no-commit"],
+      ["text", "text-file"],
+    ],
     project: true,
     reviewer: true,
     async run({ args, opt, stet, out }) {
@@ -790,6 +807,7 @@ export const COMMANDS: Command[] = [
     section: "review",
     usage: ["stet reject <12.3|G3|G3.2|C12>... [-m <reason>] [--all | --revise-rest | --only]"],
     options: ["message", "all", "revise-rest", "only"],
+    exclusive: [["all", "revise-rest", "only"]],
     project: true,
     reviewer: true,
     async run({ args, opt, stet, out }) {
@@ -938,6 +956,7 @@ export const COMMANDS: Command[] = [
     section: "review",
     usage: ["stet commit [-m <summary>]            commit all accepted changes in one commit (finish the review)"],
     options: ["message"],
+    maxArgs: 0,
     project: true,
     reviewer: true,
     async run({ opt, stet, out }) {

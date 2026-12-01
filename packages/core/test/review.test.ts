@@ -218,3 +218,32 @@ describe("a review saved from text without its changes (bug report 2026-11-30)",
     expect(r.texts.get("96.2")).toBe("\\begin{informal}{Theorem 2}");
   });
 });
+
+describe("a Review file saved after another view changed a wording (release readiness v1, P1)", () => {
+  async function two() {
+    const { stet, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.tex", PAPER.replace("the problem", "the task").replace("$a+b=c$", "$a+b=d$"));
+    const items = (await stet.submit("a", { title: "t" })).items.sort((x, y) => x.range.start - y.range.start);
+    const whole = await stet.reviewOf("main.tex", read(repo, "main.tex"));
+    // The first change reworded in its own Diff.
+    const one = await stet.reviewOf("main.tex", read(repo, "main.tex"), [items[0]!.id]);
+    await stet.saveReview(one, one.content.replace("the task of", "the hard task of"));
+    return { stet, items, whole };
+  }
+
+  it("saves only what was edited in it, and keeps the other wording", async () => {
+    const { stet, items, whole } = await two();
+    expect(await stet.saveReview(whole, whole.content.replace("$a+b=d$", "$a+b=e$"))).toEqual({ changed: [items[1]!.id] });
+    expect((await stet.getItem(items[0]!.id))!.draft).toBe("hard task");
+    expect((await stet.getItem(items[1]!.id))!.draft).toBe("$a+b=e$");
+  });
+
+  it("refuses to save over the newer wording, and saves nothing", async () => {
+    const { stet, items, whole } = await two();
+    const r = await stet.saveReview(whole, whole.content.replace("the task of", "the big task of").replace("$a+b=d$", "$a+b=e$"));
+    expect(r).toEqual({ error: expect.stringMatching(new RegExp(`${items[0]!.id.replace(".", "\\.")} changed in another view.*nothing was saved`)) });
+    expect((await stet.getItem(items[0]!.id))!.draft).toBe("hard task");
+    expect((await stet.getItem(items[1]!.id))!.draft).toBeUndefined();
+  });
+});

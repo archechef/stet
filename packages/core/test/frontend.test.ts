@@ -118,6 +118,25 @@ describe("frontend support", () => {
     expect(await stet.commitAcceptedItems()).toEqual({ commit: null, items: [], yourEdits: [] });
   });
 
+  it("refreshes the other workspaces when one fails, and that one at the next call (release readiness v1)", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: { command: "/usr/bin/node", args: ["/a/stet.mjs"] } });
+    const a = await stet.newAgent("a");
+    const b = await stet.newAgent("b");
+    // A file where the workspace needs a folder: writing a's settings fails.
+    rmSync(join(a.worktree, ".claude"), { recursive: true, force: true });
+    write(a.worktree, ".claude", "in the way\n");
+    const cli = { command: "/usr/bin/node", args: ["/b/stet.mjs"] };
+    expect(await stet.setCli(cli)).toBe(true);
+    expect(readFileSync(join(b.worktree, ".mcp.json"), "utf8")).toContain("/b/stet.mjs");
+    const settings = join(a.worktree, ".claude", "settings.json");
+    expect(existsSync(settings)).toBe(false);
+    // Same command again: only the one left behind is refreshed, now that it can be.
+    rmSync(join(a.worktree, ".claude"), { force: true });
+    expect(await stet.setCli(cli)).toBe(true);
+    expect(readFileSync(settings, "utf8")).toContain("/b/stet.mjs");
+    expect(await stet.setCli(cli)).toBe(false);
+  });
+
   it("records the runtime command and rewrites agent workspaces, including env", async () => {
     const { stet } = await setup({ "main.tex": PAPER }, { cli: { command: "/usr/bin/node", args: ["/a/stet.mjs"] } });
     const { worktree: wt } = await stet.newAgent("a");

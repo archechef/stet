@@ -88,7 +88,7 @@ The `.vsix` contains the extension and its own copy of the `stet` CLI. Users nee
    git push && git push origin v0.4.0
    ```
 
-The tag starts `.github/workflows/release.yml`. Its `build` job checks that every version matches the tag (the lock file included), builds and runs the tests. Three jobs then publish its files, each on its own, so one failing holds back none of the others and **Re-run failed jobs** retries only that one, with the same files. The `github` job creates the GitHub release (or, run again, uploads the same files over its own) with:
+The tag starts `.github/workflows/release.yml`. Its `build` job checks that every version matches the tag (the lock file included), builds and runs the tests. Three jobs then publish its files, each on its own, so one failing holds back none of the others and **Re-run failed jobs** retries only that one, with the same files. The `github` job creates the GitHub release with the files below. Run again, it checks that the files already there are the same as this run's, adds missing ones, and fails if one differs: a version's files are never replaced.
 - `stet-vscode-<version>.vsix`, the VS Code extension;
 - `stet-<version>.mjs`, the whole CLI in one file (`node stet-<version>.mjs`, Node.js 22 or newer);
 - `SHA256SUMS.txt`;
@@ -100,7 +100,10 @@ If the job keeps failing, upload by hand: download `stet-vscode-<version>.vsix` 
 
 **Open VSX** (VSCodium, Cursor and others): the workflow's `openvsx` job publishes there once the repository secret `OVSX_PAT` exists (Settings → Secrets and variables → Actions), a token from open-vsx.org; an expired token fails only that job.
 
-If a release fails after the tag was pushed, fix the problem, then move the tag: `git tag -f v0.4.0 && git push -f origin v0.4.0` (delete a half-created GitHub release first).
+**When a release fails:**
+- **A publishing job failed** (`github`, `marketplace` or `openvsx`; the `build` job passed): fix the cause outside the repository (a token, the publisher's policy, an outage), then **Re-run failed jobs**. It publishes the files of the first run; never rebuild them, since two builds of the same commit give `.vsix` files with different bytes (zip timestamps) and so different checksums.
+- **The `build` job failed**, so nothing was published: fix the problem, then move the tag: `git tag -f v0.4.0 && git push -f origin v0.4.0`.
+- **Anything to change after a file was published** (on GitHub or in a registry): release a new patch version. Never move a tag that published something, and never replace a published file: the registries refuse a version they have, so users would get different files under one version.
 
 ## Conventions
 

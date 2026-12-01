@@ -257,3 +257,18 @@ describe("a change in a line you reworded (bug report 2026-11-30)", () => {
     await expect(stet.accept([id], { commit: false })).rejects.toThrow(/Nothing was applied/);
   });
 });
+
+describe("two like sentences on one line (release readiness v1, P1)", () => {
+  const LINE = "Reject the request if its token is invalid. Reject the request if its token is invalid.\n";
+  it("an accept whose words you changed fails, and leaves the other sentence alone", async () => {
+    const { stet, repo } = await setup({ "main.tex": `${PAPER}${LINE}` });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.tex", `${PAPER}${LINE.replace("is invalid.", "is unexpected.")}`);
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    expect(item!.oldText).toBe("invalid");
+    write(repo, "main.tex", `${PAPER}${LINE.replace("is invalid.", "is unauthorized.")}`);
+    await expect(stet.accept([item!.id], { commit: false })).rejects.toThrow(/Nothing was applied/);
+    expect(read(repo, "main.tex")).toContain("is unauthorized. Reject the request if its token is invalid.\n");
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+  });
+});

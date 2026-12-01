@@ -91,11 +91,30 @@ function runOnce(runtime, kind = "paper", suite = "suite.cjs") {
       console.error("VS Code produced no results.", r.error ?? "", r.stdout, r.stderr);
       return false;
     }
-    const results = JSON.parse(readFileSync(out, "utf8"));
-    for (const c of results) console.log(`${c.ok ? "✓" : "✗"} ${c.name}${c.ok ? "" : `\n    ${c.detail}`}`);
-    const failed = results.filter((c) => !c.ok).length;
-    console.log(failed ? `\n${failed} of ${results.length} checks failed` : `\nAll ${results.length} checks passed`);
-    return failed === 0;
+    const { steps = [], checks = [] } = JSON.parse(readFileSync(out, "utf8"));
+    for (const c of checks)
+      console.log(`${c.skipped ? "–" : c.ok ? "✓" : "✗"} ${c.name}${c.skipped ? ` (skipped: ${c.detail})` : c.ok ? "" : `\n    ${c.detail}`}`);
+    const failed = checks.filter((c) => !c.ok).length;
+    const skipped = checks.filter((c) => c.skipped).length;
+    const passed = checks.length - failed - skipped;
+    // A results file alone isn't a pass: VS Code must have finished cleanly, with the whole suite run
+    // (a timeout, a crash or an empty list passed; release readiness v1).
+    const problems = [
+      r.error && `VS Code didn't finish: ${r.error.message}`,
+      r.signal && `VS Code was stopped by ${r.signal}`,
+      r.status !== 0 && r.status !== null && `VS Code exited with ${r.status}`,
+      !steps.length && "the suite ran no steps",
+      !passed && "no check passed",
+    ].filter(Boolean);
+    for (const p of problems) console.error(`✗ ${p}`);
+    if (problems.length && r.stderr) console.error(r.stderr.slice(-2000));
+    console.log(
+      `\n${passed} of ${checks.length} checks passed` +
+        (skipped ? `, ${skipped} skipped` : "") +
+        (failed ? `, ${failed} failed` : "") +
+        ` (${steps.length} steps)`,
+    );
+    return failed === 0 && problems.length === 0;
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }

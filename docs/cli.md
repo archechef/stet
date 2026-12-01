@@ -70,7 +70,7 @@ Run these in your LaTeX, Typst, Lean or Markdown project, which must be a git re
 |---|---|
 | `stet agent new <name> [--kind claude-code\|codex\|other] [--path <dir>]` | Creates a workspace folder and prints its path; the default is `<project>.stet/<name>`. Open that folder in the Claude desktop app, Claude Code or Codex. |
 | `stet agent list` | Lists all agents with their state and folder. |
-| `stet agent refresh <name>` | Rewrites the agent's instructions, tool configuration and guardrails, e.g. after a Stet update. |
+| `stet agent refresh <name>` | Rewrites the agent's instructions, tool configuration and guardrails, e.g. after a Stet update. If the `stet` recorded for agents is gone (a new version saved under another file name), it records the one you run and rewrites every agent's workspace. |
 | `stet agent archive <name> [--remove [--force]]` | Retires an agent: its pending changes are withdrawn. `--remove` also deletes the folder and branch; it refuses while the agent has changes it did not submit, unless you add `--force`. The agent is told on its next action. |
 | `stet agent notify <name> [now\|batched\|off] [--on <kinds>\|all]` | When an agent waiting with `stet watch` is woken: `batched` (default) once you have paused for half a minute, `now` at each decision, `off` not at all (switching back on delivers what arrived meanwhile). `--on` chooses what wakes it, from `accepted`, `rejected`, `revision`, `comment`, `note`, `document` (commits and shared edits) and `save` (saves, when agents see saved edits), comma-separated, or `all`. Without options, shows the current settings. |
 | `stet agent ping <name> [-m <text>]` | Wakes a watching agent now, whatever its notification settings, optionally with a message. |

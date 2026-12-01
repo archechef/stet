@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { alreadyMade } from "../src/anchor.js";
 import { ALREADY_MADE } from "../src/service/submit.js";
-import { PAPER, read, setup, write } from "./helpers.js";
+import { git, PAPER, read, setup, write } from "./helpers.js";
 
 const PROOF = "\\begin{proof}\n  Suppose two different pairs give the same value. Then their difference is short.\n\\end{proof}\n\n";
 const count = (text: string, part: string) => text.split(part).length - 1;
@@ -48,6 +48,21 @@ describe("a change the reviewer's text has already", () => {
     );
   });
 
+  it("is kept when the reviewer wrote the same sentence in another section (release readiness v1, P1)", async () => {
+    const TWO = `${PAPER.replace("\\end{document}", "")}\\section{Two}\nOther things happen here.\n\\end{document}\n`;
+    const NEW = "This approach works well on long documents with many changes.";
+    const { stet, repo } = await setup({ "main.tex": TWO });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.tex", TWO.replace("We show that this approach is effective in practice.", NEW));
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    write(repo, "main.tex", TWO.replace("Other things happen here.", `Other things happen here. ${NEW}`));
+    git(repo, "commit", "-qam", "mine");
+    const s = await stet.sync("a");
+    expect(s.stale).toEqual([]);
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+    expect(count(read(wt, "main.tex"), NEW)).toBe(2);
+  });
+
   it("is made when the reviewer's text gained it nowhere (an ordinary sync)", async () => {
     const { stet } = await setup({ "main.tex": PAPER });
     const { worktree: wt } = await stet.newAgent("a");
@@ -88,7 +103,9 @@ describe("alreadyMade", () => {
   it("finds a passage the target gained anywhere, but not one it had already", () => {
     const passage = "Each vertex checks one block of bits, so the degree stays small.";
     const item = insert("\n\nThe encoding", `\n\n${passage}`);
-    expect(alreadyMade(item, `${passage}\n\n${ref}`, ref)).toBe(true);
+    expect(alreadyMade(item, `${passage}\n\n${ref}`, ref, [`${passage}\n`])).toBe(true);
+    // Not tied to an accepted change: the reviewer wrote it themselves.
+    expect(alreadyMade(item, `${passage}\n\n${ref}`, ref)).toBe(false);
     expect(alreadyMade(item, `${passage}\n\n${ref}`, `${passage}\n\n${ref}`)).toBe(false);
   });
 

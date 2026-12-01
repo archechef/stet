@@ -187,7 +187,7 @@ export async function doctor(cwd: string): Promise<DoctorCheck[]> {
       name: "stet command",
       status: "error",
       message: `${cfg.cli.args[0] ?? cfg.cli.command} no longer exists (Stet moved?)`,
-      fix: "stet init, then stet agent refresh <name> for each agent",
+      fix: "stet agent refresh <name> with the new stet (it records itself), or stet init with it; agents' workspaces are rewritten",
     });
   else add({ name: "stet command", status: "ok", message: [cfg.cli.command, ...cfg.cli.args].join(" ") });
 

@@ -613,11 +613,17 @@ export class Submission {
       // Changes the reviewer's text has already, from an older base: made again, they put a
       // passage in twice (bug report 2026-11-30).
       const made = new Set<Item>();
-      for (const it of all) {
-        if (it.kind !== "modify" || it.baseCommit === base) continue;
+      const older = all.filter((it) => it.kind === "modify" && it.baseCommit !== base);
+      // What was accepted in their files: a passage found elsewhere counts only if it is one of these.
+      const acceptedIn = new Map<string, string[]>();
+      if (older.length)
+        for (const a of await this.stet.store.itemsReadOnly())
+          if (a.status === "accepted" && a.kind === "modify" && a.resolution?.appliedText)
+            acceptedIn.set(a.file, [...(acceptedIn.get(a.file) ?? []), a.resolution.appliedText]);
+      for (const it of older) {
         const ref = await this.stet.refText(it);
         const now = (await this.stet.textAt(base, it.file))?.text;
-        if (ref !== undefined && now !== undefined && alreadyMade(it, now, ref)) made.add(it);
+        if (ref !== undefined && now !== undefined && alreadyMade(it, now, ref, acceptedIn.get(it.file))) made.add(it);
       }
       const live = all.filter((i) => !made.has(i));
       const res = await applyItems(live, this.stet.treeView(base), { refText: this.stet.refText, neighbours: this.stet.neighbours });

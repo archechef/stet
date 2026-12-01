@@ -76,6 +76,12 @@ export class Agents {
 
   /** (Re)write the agent's instructions, MCP config and guardrail files. */
   async refreshWorkspace(agentOrId: Agent | string): Promise<WorkspaceResult | null> {
+    // Under the lock, which refuses a store of a newer format before anything is written: the
+    // agent's files were rewritten first, and then the refusal came (release readiness v1).
+    return this.stet.store.withLock(() => this.refreshWorkspaceLocked(agentOrId));
+  }
+
+  private async refreshWorkspaceLocked(agentOrId: Agent | string): Promise<WorkspaceResult | null> {
     const agent = typeof agentOrId === "string" ? await this.requireAgent(agentOrId) : agentOrId;
     const cfg = await this.stet.config();
     if (!cfg.cli) return null;
@@ -90,10 +96,8 @@ export class Agents {
     });
     // What was written, kept where the agent can't write: the MCP server checks it at each start.
     agent.toolConfigs = r.toolConfigs;
-    await this.stet.store.withLock(async () => {
-      const stored = await this.stet.store.getAgent(agent.id);
-      if (stored) await this.stet.store.putAgent({ ...stored, toolConfigs: r.toolConfigs });
-    });
+    const stored = await this.stet.store.getAgent(agent.id);
+    if (stored) await this.stet.store.putAgent({ ...stored, toolConfigs: r.toolConfigs });
     return r;
   }
 

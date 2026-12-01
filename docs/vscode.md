@@ -82,7 +82,7 @@ New here? Read the [quick tour](#a-quick-tour) first. Unfamiliar words are in th
 - **From a file:** download `stet-vscode-<version>.vsix` from the repository's Releases page, then Extensions view → `…` menu → **Install from VSIX…**, or `code --install-extension stet-vscode-<version>.vsix`.
 
 **Requirements:**
-- VS Code 1.100 or newer
+- VS Code 1.101 or newer
 - git 2.28 or newer (on Windows: *Git for Windows*, which Claude Code needs anyway)
 
 Node.js (a program for running JavaScript) is optional (see [§9](#9-settings)).

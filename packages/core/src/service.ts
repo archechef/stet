@@ -435,9 +435,26 @@ export class Stet {
   async setCli(cli: CliCommand): Promise<boolean> {
     return this.store.withLock(async () => {
       const cfg = await this.config();
-      if (JSON.stringify(cfg.cli ?? null) === JSON.stringify(cli)) return false;
-      await this.store.saveConfig({ ...cfg, cli });
-      for (const a of await this.store.agents()) if (a.state === "active") await this.agentOps.refreshWorkspace(a);
+      const changed = JSON.stringify(cfg.cli ?? null) !== JSON.stringify(cli);
+      if (changed) await this.store.saveConfig({ ...cfg, cli });
+      // Each workspace on its own, and the ones that failed again next time, also with the same
+      // command: one unreachable workspace left every later one on the old command, and retrying
+      // the same command refreshed none (release readiness v1).
+      const due = new Set(changed ? [] : ((await this.store.state()).unrefreshed ?? []));
+      const agents = (await this.store.agents()).filter((a) => a.state === "active" && (changed || due.has(a.id)));
+      if (!changed && !due.size) return false;
+      const failed: string[] = [];
+      for (const a of agents) {
+        try {
+          await this.agentOps.refreshWorkspace(a);
+        } catch {
+          failed.push(a.id);
+        }
+      }
+      const s = await this.store.state();
+      if (failed.length) s.unrefreshed = failed;
+      else delete s.unrefreshed;
+      await this.store.saveState(s);
       return true;
     });
   }

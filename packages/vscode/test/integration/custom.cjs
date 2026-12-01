@@ -21,6 +21,8 @@ exports.run = async function run() {
   const fx = JSON.parse(process.env.STET_IT_FIXTURE);
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: !!ok, detail: String(detail) });
+  // Not run here (e.g. needs window focus): reported apart from the checks that passed.
+  const skip = (name, reason) => results.push({ name, ok: true, skipped: true, detail: reason });
   const store = join(fx.repo, ".git", "stet");
   const uri = vscode.Uri.file(join(fx.repo, fx.file));
   const steps = [
@@ -171,7 +173,7 @@ exports.run = async function run() {
           const html = await until("the setup message", () => (/stet preview setup/.test(preview.html || "") ? preview.html : null), 30000).catch(
             () => preview.html || "",
           );
-          console.log("Typst preview: no preview image here, only its setup message is checked");
+          skip("Typst renders the PDF and marks the change", "no preview image here");
           check("without its image, the preview says how to set it up", /stet preview setup/.test(html), html.slice(0, 600));
           return;
         }
@@ -210,5 +212,6 @@ exports.run = async function run() {
       check(`${name}: ran to the end`, false, e?.stack);
     }
   }
-  writeFileSync(out, JSON.stringify(results, null, 2));
+  // The steps that ran, so the runner can tell a whole run from one that stopped early.
+  writeFileSync(out, JSON.stringify({ steps: steps.map(([name]) => name), checks: results }, null, 2));
 };

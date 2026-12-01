@@ -1,8 +1,9 @@
 /** Records written by older versions of Stet are read in today's shape; a store in a newer format is left alone. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { type Item, STORE_SCHEMA, upgradeItem } from "../src/model.js";
+import { Stet } from "../src/service.js";
 import { edit, PAPER, setup } from "./helpers.js";
 
 describe("items stored by an older Stet (code quality report 6a517ae)", () => {
@@ -79,6 +80,21 @@ describe("a store a newer Stet changed the format of (release readiness 95a262a,
     await expect(stet.reject([it!.id])).rejects.toThrow(/written by a newer version of Stet .*nothing was written/);
     expect((await stet.getItem(it!.id))!.status).toBe("pending");
     expect(JSON.parse(readFileSync(stateFile, "utf8")).schema).toBe(STORE_SCHEMA + 1);
+  });
+
+  it("isn't set up again, and agents' workspaces aren't rewritten (release readiness v1)", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    const store = join(repo, ".git", "stet");
+    const stateFile = join(store, "state.json");
+    writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(readFileSync(stateFile, "utf8")), schema: STORE_SCHEMA + 1 }));
+    rmSync(join(store, "notes"), { recursive: true, force: true });
+    await expect(Stet.init(repo)).rejects.toThrow(/newer version of Stet/);
+    expect(existsSync(join(store, "notes"))).toBe(false);
+    const mcp = join(wt, ".mcp.json");
+    writeFileSync(mcp, "{}");
+    await expect(stet.refreshWorkspace("a")).rejects.toThrow(/newer version of Stet/);
+    expect(readFileSync(mcp, "utf8")).toBe("{}");
   });
 
   it("a store of this format is written as before", async () => {

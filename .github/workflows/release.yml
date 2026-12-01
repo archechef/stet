@@ -50,8 +50,9 @@ jobs:
             notes.md
           if-no-files-found: error
 
-  # The GitHub release with the built files. Safe to run again: a release that exists already
-  # gets the same files uploaded over its own.
+  # The GitHub release with the built files. Safe to run again with the same files: assets already
+  # there must be byte for byte the ones of this run (missing ones are added), so a version never
+  # gets other files than the registries got (release readiness v1, P1).
   github:
     needs: build
     runs-on: ubuntu-latest
@@ -63,16 +64,27 @@ jobs:
         with:
           name: release
           path: release
-      - name: Create or update the GitHub release
+      - name: Create the GitHub release, or check and complete it
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/out/* --clobber
-          else
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" release/out/* --verify-tag --title "Stet $VERSION" --notes-file release/notes.md
+            exit 0
           fi
+          mkdir published
+          for f in release/out/*; do
+            name="$(basename "$f")"
+            if gh release download "$GITHUB_REF_NAME" --pattern "$name" --dir published 2> /dev/null; then
+              if ! cmp -s "$f" "published/$name"; then
+                echo "::error::$name of release $GITHUB_REF_NAME differs from this run's. Published files are never replaced: release a new patch version instead."
+                exit 1
+              fi
+            else
+              gh release upload "$GITHUB_REF_NAME" "$f"
+            fi
+          done
 
   # The .vsix the build job built and tested, to the VS Code Marketplace. The Marketplace trusts
   # this workflow file of this repository (a Trusted Publishing policy on the publisher), so only

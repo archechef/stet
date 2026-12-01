@@ -64,18 +64,35 @@ export class Drafts {
           context: captureContext(ref, range.start, range.end),
         });
       }
-      const changed: string[] = [];
+      // Only what this save edited: the regions whose text differs from what the document showed.
+      // Each of those must still show the wording stored now: saved from another view (a change's
+      // Diff) since this document was opened, it was overwritten by the older text here (release
+      // readiness v1, P1). Checked for all before writing any.
+      const writes: Item[] = [];
+      const conflicts: string[] = [];
       for (const [id, text] of mapped.texts) {
+        const r = doc.regions.find((x) => x.id === id);
+        const displayed = r ? doc.content.slice(r.start, r.end) : undefined;
+        if (text === displayed && !wider.has(id)) continue;
         const it = wider.get(id) ?? (await this.stet.store.getItem(id));
         if (!it || !isLive(it.status)) continue;
-        const shown = it.draft ?? it.newText;
-        if (text === shown && !wider.has(id)) continue;
+        const stored = (await this.stet.store.getItem(id))!;
+        if (displayed !== undefined && (stored.draft ?? stored.newText) !== displayed) {
+          conflicts.push(id);
+          continue;
+        }
         if (text === it.newText) delete it.draft;
         else it.draft = text;
-        await this.stet.store.putItem(it);
-        changed.push(id);
+        writes.push(it);
       }
-      return { changed };
+      if (conflicts.length)
+        return {
+          error:
+            `Your wording for ${conflicts.join(", ")} changed in another view since this review was opened; nothing was saved. ` +
+            "Copy your edits, close this review and open it again.",
+        };
+      for (const it of writes) await this.stet.store.putItem(it);
+      return { changed: writes.map((i) => i.id) };
     });
   }
 

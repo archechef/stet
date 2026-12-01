@@ -16,7 +16,7 @@
 
 ## Getting started
 
-**You need** VS Code 1.100 or newer and git 2.28 or newer (on Windows: *Git for Windows*). To see changes in the PDF you also need [Podman](https://podman.io) (see below); everything else works without it.
+**You need** VS Code 1.101 or newer and git 2.28 or newer (on Windows: *Git for Windows*). To see changes in the PDF you also need [Podman](https://podman.io) (see below); everything else works without it.
 
 ### 1. Set up your project
 

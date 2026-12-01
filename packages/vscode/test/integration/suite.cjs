@@ -20,6 +20,8 @@ exports.run = async function run() {
   const fx = JSON.parse(process.env.STET_IT_FIXTURE);
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: !!ok, detail: String(detail) });
+  // Not run here (e.g. needs window focus): reported apart from the checks that passed.
+  const skip = (name, reason) => results.push({ name, ok: true, skipped: true, detail: reason });
   // Shared between steps: what an earlier step found or set up.
   let ext,
     store,
@@ -340,7 +342,7 @@ exports.run = async function run() {
         const measurable = await until("window focus", async () => vscode.window.state.focused || null, 5000).catch(() => false);
         if (measurable)
           check("word wrap makes room for the new text", wrappedWithHint && !wrappedWithout, `with hint: ${wrappedWithHint}, without: ${wrappedWithout}`);
-        else check("word wrap makes room for the new text (skipped: window not focused)", true);
+        else skip("word wrap makes room for the new text", "window not focused");
         await vscode.workspace.getConfiguration("stet").update("inlineChanges", true, vscode.ConfigurationTarget.Global);
       },
     ],
@@ -384,7 +386,7 @@ exports.run = async function run() {
             rowsWith - rowsWithout >= 2,
             JSON.stringify({ rowsWith, rowsWithout, hintLens, lang: wrapEd.document.languageId, maxLen }),
           );
-        else check("a long proposal wraps over several screen lines (skipped: window not focused)", true);
+        else skip("a long proposal wraps over several screen lines", "window not focused");
       },
     ],
     [
@@ -834,7 +836,7 @@ exports.run = async function run() {
               acc && back && readFileSync(join(fx.repo, target.file), "utf8") === before,
               JSON.stringify({ acc, back, status: itemOf(target.id).status }),
             );
-          } else check("a palette command acts on the change at the cursor (skipped: no pending change left)", true);
+          } else skip("a palette command acts on the change at the cursor", "no pending change left");
 
           // Filters: j moves only through the changes shown.
           const pendingIn = (f) => fx.items.map(itemOf).filter((i) => i.status === "pending" && i.file === f);
@@ -851,7 +853,7 @@ exports.run = async function run() {
             }
             await vscode.commands.executeCommand("stet.clearFilter");
             check("a filter keeps j to the changes it shows", seen.size === 1 && seen.has(fileWith), JSON.stringify({ fileWith, seen: [...seen] }));
-          } else check("a filter keeps j to the changes it shows (skipped: nothing pending)", true);
+          } else skip("a filter keeps j to the changes it shows", "nothing pending");
         }
       },
     ],
@@ -940,5 +942,6 @@ exports.run = async function run() {
       check(`${name}: ran to the end`, false, e?.stack);
     }
   }
-  writeFileSync(out, JSON.stringify(results, null, 2));
+  // The steps that ran, so the runner can tell a whole run from one that stopped early.
+  writeFileSync(out, JSON.stringify({ steps: steps.map(([name]) => name), checks: results }, null, 2));
 };

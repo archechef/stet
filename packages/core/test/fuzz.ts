@@ -142,12 +142,23 @@ export type Scenario = (seed: number) => Promise<string | null>;
 const fail = (seed: number, done: string[], what: string, order: string[] = []) =>
   `seed ${seed} (${done.join(", ")}${order.length ? `; ${order.join(" ")}` : ""}): ${what}`;
 
+/**
+ * A round with no proposal passes only when the agent changed nothing that matters (whitespace at
+ * most): an empty list was taken as success before any check ran (release readiness v1).
+ */
+const noProposals = (seed: number, done: string[], original: string, agentText: string) => {
+  const words = (t: string) => t.replace(/\s+/g, " ").trim();
+  return words(original) === words(agentText) ? null : fail(seed, done, "the agent's edits gave no proposal");
+};
+
 /** Accepting everything at once gives the agent's text. */
 export const acceptAll: Scenario = async (seed) => {
-  const { stet, repo, agentText, items, done } = await round(seed);
-  if (!items.length) return null;
+  const { stet, repo, original, agentText, items, done } = await round(seed);
+  if (!items.length) return noProposals(seed, done, original, agentText);
   try {
     await stet.accept(items.map((i) => i.id));
+    const open = (await stet.store.items()).filter((i) => i.status !== "accepted");
+    if (open.length) return fail(seed, done, `not accepted: ${open.map((i) => `${i.id} ${i.status}`).join(", ")}`);
     return read(repo, "main.tex") === agentText ? null : fail(seed, done, `text differs ${firstDiff(read(repo, "main.tex"), agentText)}`);
   } catch (e: any) {
     return fail(seed, done, e.message.split("\n")[0]);
@@ -156,8 +167,8 @@ export const acceptAll: Scenario = async (seed) => {
 
 /** Accepting change by change (each with what it is linked with), in random order, gives the agent's text, and makes nothing stale. */
 export const acceptOneByOne: Scenario = async (seed) => {
-  const { stet, repo, agentText, items, done, r } = await round(seed);
-  if (!items.length) return null;
+  const { stet, repo, original, agentText, items, done, r } = await round(seed);
+  if (!items.length) return noProposals(seed, done, original, agentText);
   const order: string[] = [];
   try {
     for (let guard = 0; guard < 500; guard++) {
@@ -179,8 +190,8 @@ export const acceptOneByOne: Scenario = async (seed) => {
 
 /** Rejecting everything (odd seeds), or accepting everything and undoing it (even seeds), leaves the paper as it was. */
 export const rejectOrUndoAll: Scenario = async (seed) => {
-  const { stet, repo, original, items, done } = await round(seed);
-  if (!items.length) return null;
+  const { stet, repo, original, agentText, items, done } = await round(seed);
+  if (!items.length) return noProposals(seed, done, original, agentText);
   try {
     if (seed % 2)
       await stet.reject(
@@ -191,6 +202,9 @@ export const rejectOrUndoAll: Scenario = async (seed) => {
       await stet.accept(items.map((i) => i.id));
       await stet.undoMany(items.map((i) => i.id));
     }
+    const want = seed % 2 ? "rejected" : "pending";
+    const off = (await stet.store.items()).filter((i) => i.status !== want);
+    if (off.length) return fail(seed, done, `not ${want}: ${off.map((i) => `${i.id} ${i.status}`).join(", ")}`);
     return read(repo, "main.tex") === original
       ? null
       : fail(seed, done, `${seed % 2 ? "reject" : "undo"}: text differs ${firstDiff(read(repo, "main.tex"), original)}`);
@@ -201,8 +215,8 @@ export const rejectOrUndoAll: Scenario = async (seed) => {
 
 /** Accepting and rejecting at random, then undoing every decision in random order, gives the paper back. */
 export const decideAndUndo: Scenario = async (seed) => {
-  const { stet, repo, original, items, done, r } = await round(seed);
-  if (!items.length) return null;
+  const { stet, repo, original, agentText, items, done, r } = await round(seed);
+  if (!items.length) return noProposals(seed, done, original, agentText);
   const order: string[] = [];
   try {
     for (let guard = 0; guard < 500; guard++) {

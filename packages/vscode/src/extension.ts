@@ -1,8 +1,22 @@
 /** Stet for VS Code (spec §12.2): review panel, in-editor review, threads and setup without a command line. */
 
 import { closeSync, openSync, readSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type CliCommand, doctor, foldPath, type Item, isLiveItem, parseId, pathExists, plural, SHARE_MODES, type ShareMode, Stet } from "@stet/core";
+import {
+  type CliCommand,
+  doctor,
+  foldPath,
+  type Item,
+  isLiveItem,
+  parseId,
+  pathExists,
+  plural,
+  SHARE_MODES,
+  type ShareMode,
+  STORE_SCHEMA,
+  Stet,
+} from "@stet/core";
 import * as vscode from "vscode";
 import type { ChangeAction } from "./actions.js";
 import { announce } from "./announce.js";
@@ -329,6 +343,12 @@ export class StetExtension implements Host, vscode.Disposable {
   async bundledCli(current: CliCommand | undefined, storeRoot: string): Promise<{ cli: CliCommand; script: string } | null> {
     const present = !!current && (await pathExists(current.command)) && (await Promise.all(current.args.slice(0, 1).map(pathExists))).every(Boolean);
     if (current && present && !isManaged(current, storeRoot)) return null;
+    // Nothing into a store a newer Stet changed the format of (release readiness v1).
+    const schema = await readFile(join(storeRoot, "state.json"), "utf8").then(
+      (t) => (JSON.parse(t) as { schema?: unknown }).schema,
+      () => undefined,
+    );
+    if (typeof schema === "number" && schema > STORE_SCHEMA) return null;
     const script = await installCli(this.ctx.asAbsolutePath("dist/stet.mjs"), storeRoot);
     return { cli: await cliCommand(setting("runtime"), script), script };
   }

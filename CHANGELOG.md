@@ -5,6 +5,18 @@
 New:
 - **Jujutsu:** projects that use jj on top of git (a `.jj` folder next to `.git`) work. Accepting needs your working copy on top of the main bookmark or your own commits after it, where it needed the branch checked out (jj leaves git's HEAD detached); agents see those commits too. Stet commits with `jj commit`, keeping your working copy's description, where a git commit left your change behind as a second head. Agents can't run `jj` in their workspaces. `stet doctor` says how to keep agents' branches out of `jj log`. See "Jujutsu" in the user guides.
 
+Fixes, from a release-readiness review:
+- **Accept changes the right one of two like sentences on a line.** With the word you were changing reworded by you first, accepting could change the same word in the other sentence. Stet now compares a changed line character by character when it checks where the change's words still are.
+- **A sync keeps a change whose wording you wrote elsewhere.** An agent's replacement sentence that you had also written yourself in another section was taken as already made, went stale at the sync, and left the agent's workspace. Text found elsewhere now counts only when a change you accepted since brought it in.
+- **A Review file saved after you changed a wording in another view is refused,** and nothing is saved: it saved every change of the older review again, putting back the wording you had replaced. Copy your edits, close the review and open it again. A save also writes only the changes you edited in it.
+- **Options that contradict each other, and stray operands, are refused** before anything changes (exit 2): `stet accept --commit --no-commit`, `--text` with `--text-file`, `stet reject --all --only`, `stet commit <something>`, `stet setup` with two tools. `stet setup <tool> --print --json` prints JSON.
+- **`stet agent refresh` after an update records the new CLI** when the script recorded for agents is gone (a new file name), where it wrote the missing one into the agent's settings again. When the command for agents changes, each agent's files are rewritten on their own: one that fails no longer leaves the rest on the old command, and it is retried at the next refresh.
+- **A store of a newer Stet is left as it is** also by `stet init` (it recreated missing folders) and agent refreshes (they rewrote the agent's tool settings before refusing); VS Code no longer installs its CLI into such a store.
+- **The minimum versions are stated right:** VS Code 1.101, and Node.js 22 for `stet.runtime` `auto`.
+
+Release process:
+- **Files published under a version are never replaced.** Run again, the release job checks that the GitHub release's files are byte for byte the ones it built and adds missing ones; any change after publishing needs a new patch version (CONTRIBUTING.md).
+
 ## 0.21.1 — 2026-12-01
 
 Documentation:

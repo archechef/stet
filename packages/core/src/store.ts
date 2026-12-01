@@ -125,6 +125,8 @@ export class Store {
   }
 
   async init(mainBranch: string): Promise<void> {
+    // Before anything is created: `stet init` on a newer store recreated missing folders, then refused.
+    await this.requireKnownFormat();
     for (const d of ["agents", "changesets", "groups", "items", "notes"] as const) await mkdir(this.dir(d), { recursive: true });
     if (!(await pathExists(join(this.root, "config.json")))) await writeJsonAtomic(join(this.root, "config.json"), configDelta(defaultConfig(mainBranch)));
     if (!(await pathExists(join(this.root, "state.json")))) {
@@ -267,7 +269,7 @@ export class Store {
    * changed the format of. An older Stet would write records the newer one can't read, or drop
    * what it doesn't know (the bundled CLI, the copy agents run, a colleague's older extension).
    */
-  private async requireKnownFormat(): Promise<void> {
+  async requireKnownFormat(): Promise<void> {
     const schema = (await readJson<Partial<StoreState>>(join(this.root, "state.json")).catch(() => null))?.schema;
     if (typeof schema === "number" && schema > STORE_SCHEMA)
       throw new StetError(

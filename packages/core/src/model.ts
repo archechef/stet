@@ -468,6 +468,8 @@ export interface StoreState {
   shared?: { head: string; tree: string; at?: string } | null;
   /** The main branch's commit at the last check for accepted changes whose commit was dropped (`git reset`). */
   mainHead?: string;
+  /** Active agents whose workspace files a change of the `stet` command couldn't rewrite: tried again at the next `setCli`. */
+  unrefreshed?: string[];
 }
 
 // ---------------------------------------------------------------------------
