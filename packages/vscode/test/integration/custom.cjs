@@ -173,7 +173,9 @@ exports.run = async function run() {
           const html = await until("the setup message", () => (/stet preview setup/.test(preview.html || "") ? preview.html : null), 30000).catch(
             () => preview.html || "",
           );
-          skip("Typst renders the PDF and marks the change", "no preview image here");
+          // The rendering checks, named as skipped: the runner expects each of them.
+          skip("Typst compiles the document and finds the change on page 2, before and after", "no preview image here");
+          skip("the page view marks the changed words", "no preview image here");
           check("without its image, the preview says how to set it up", /stet preview setup/.test(html), html.slice(0, 600));
           return;
         }

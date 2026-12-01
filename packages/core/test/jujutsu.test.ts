@@ -4,11 +4,14 @@
  * Skipped where `jj` isn't installed (the dev container has it).
  */
 import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { doctor } from "../src/doctor.js";
 import { jjFile } from "../src/jj.js";
 import { Stet } from "../src/service.js";
-import { git, PAPER, read, setup, write } from "./helpers.js";
+import { git, outsideDir, PAPER, read, setup, write } from "./helpers.js";
 
 const hasJj = (() => {
   try {
@@ -45,6 +48,9 @@ async function proposal(stet: Stet, from: string, to: string) {
   write(wt, "main.tex", read(wt, "main.tex").replace(from, to));
   return (await stet.submit("a", { title: "t" })).items;
 }
+
+// CI sets STET_REQUIRE_JJ: the tests must run there, not skip.
+if (process.env.STET_REQUIRE_JJ && !hasJj) throw new Error("STET_REQUIRE_JJ is set, but `jj` isn't on the PATH.");
 
 describe.runIf(hasJj)("Jujutsu on top of git", () => {
   it("accepts with the working copy on top of the main bookmark, and the agent sees the reviewer's commits", async () => {
@@ -102,6 +108,89 @@ describe.runIf(hasJj)("Jujutsu on top of git", () => {
     const again = await Stet.init(repo);
     expect((await again.config()).mainBranch).toBe("master");
     expect((await doctor(repo)).find((c) => c.name === "jujutsu")).toMatchObject({ status: "info" });
+  });
+});
+
+describe.runIf(hasJj)("Jujutsu: release readiness follow-up", () => {
+  it("leaves a new file jj doesn't track accepted, not committed, and says how to track it", async () => {
+    const { stet, repo } = await project();
+    jj(repo, "config", "set", "--repo", "snapshot.auto-track", "none()");
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "extra.md", "More.\n");
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    const r = await stet.accept([item!.id], { commit: true });
+    expect(r.committed).toBeNull();
+    expect(r.warnings.join("\n")).toMatch(/jj doesn't track extra\.md.*jj file track extra\.md/s);
+    await expect(stet.commitAcceptedItems()).rejects.toThrow(/jj doesn't track extra\.md/);
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBeNull();
+    expect(git(repo, "status", "--porcelain", "--", "extra.md")).toBe("?? extra.md");
+    // Tracked, it is committed.
+    jj(repo, "file", "track", "extra.md");
+    const done = await stet.commitAcceptedItems();
+    expect(done.commit).toBe(git(repo, "rev-parse", "HEAD"));
+    expect(git(repo, "show", "HEAD:extra.md")).toBe("More.");
+  });
+
+  it("refuses to accept on a merge working copy, whichever parent is first", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    jj(repo, "new", "master", "-m", "side");
+    write(repo, "side.md", "Side.\n");
+    jj(repo, "commit", "-m", "side");
+    const side = jj(repo, "log", "--no-graph", "-r", "@-", "-T", "commit_id").trim();
+    for (const parents of [
+      ["master", side],
+      [side, "master"],
+    ]) {
+      jj(repo, "new", ...parents);
+      await expect(stet.accept([item!.id], { commit: false })).rejects.toThrow(/jj merge/);
+      expect((await doctor(repo)).find((c) => c.name === "main branch")).toMatchObject({ status: "warn" });
+    }
+  });
+
+  it("keeps a committed change committed while the working copy is on another stack, and after it comes back", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    const r = await stet.accept([item!.id], { commit: true });
+    jj(repo, "new", "master");
+    await stet.store.withLock(() => stet.ensureBase());
+    expect((await stet.getItem(item!.id))!.status).toBe("accepted");
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.committed);
+    jj(repo, "new", r.committed!);
+    await stet.store.withLock(() => stet.ensureBase());
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.committed);
+    expect(read(repo, "main.tex")).toContain("effective in real use");
+  });
+
+  it("records the commit when the working copy's description can't be put back", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    jj(repo, "describe", "-m", "my work");
+    // A jj that fails at `describe`, and is jj otherwise.
+    const real = execFileSync("sh", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
+    const bin = mkdtempSync(join(tmpdir(), "stet-jj-"));
+    writeFileSync(join(bin, "jj"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = describe ] && { echo "injected" >&2; exit 1; }; done\nexec "${real}" "$@"\n`);
+    chmodSync(join(bin, "jj"), 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${path}`;
+    try {
+      const r = await stet.accept([item!.id], { commit: true });
+      expect(r.committed).toBe(git(repo, "rev-parse", "HEAD"));
+      expect(r.warnings.join("\n")).toMatch(/description couldn't be put back.*jj describe -m "my work"/s);
+      expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(r.committed);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
+  it("says how to make a bookmark in a new colocated project", async () => {
+    const dir = outsideDir();
+    jj(dir, "git", "init", "--colocate");
+    write(dir, "main.md", "# Paper\n");
+    jj(dir, "commit", "-m", "first");
+    await expect(Stet.init(dir)).rejects.toThrow(/jj bookmark create main -r @-/);
+    jj(dir, "bookmark", "create", "paper", "-r", "@-");
+    await expect(Stet.init(dir, { mainBranch: "paper" })).resolves.toBeDefined();
   });
 });
 

@@ -152,7 +152,10 @@ export class ReviewBase {
       for (const it of await this.stet.store.items()) {
         if (!isAccepted(it) || !it.resolution.committed) continue;
         const c = it.resolution.committed;
-        if (!reach.has(c)) reach.set(c, (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null);
+        // With Jujutsu, a commit the working copy only moved away from (to another stack, or back
+        // to the bookmark) is still there: switching back finds it. Only an abandoned or rewritten
+        // one is gone (release readiness follow-up).
+        if (!reach.has(c)) reach.set(c, (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null || (await this.stet.jjKeeps(c)));
         if (reach.get(c)) continue;
         const f = it.kind === "modify" ? await working.read(it.file).catch(() => null) : null;
         const kept =

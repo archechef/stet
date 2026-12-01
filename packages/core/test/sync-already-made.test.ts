@@ -63,6 +63,23 @@ describe("a change the reviewer's text has already", () => {
     expect(count(read(wt, "main.tex"), NEW)).toBe(2);
   });
 
+  it("is kept when the reviewer made the same word change in a like section (release readiness follow-up, P1)", async () => {
+    const section = (word: string) =>
+      `## Check\n\nA request carries a token. The check fails when the token is ${word}. Then the server answers with an error.\n\n`;
+    const DOC = `# Doc\n\n${section("invalid")}${section("valid")}${section("expired")}End.\n`;
+    const { stet, repo } = await setup({ "main.md": DOC });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.md", DOC.replace("is invalid.", "is unexpected."));
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    write(repo, "main.md", DOC.replace("is valid.", "is unexpected."));
+    git(repo, "commit", "-qam", "mine");
+    const s = await stet.sync("a");
+    expect(s.stale).toEqual([]);
+    expect(s.kept).toBe(1);
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+    expect(count(read(wt, "main.md"), "is unexpected.")).toBe(2);
+  });
+
   it("is made when the reviewer's text gained it nowhere (an ordinary sync)", async () => {
     const { stet } = await setup({ "main.tex": PAPER });
     const { worktree: wt } = await stet.newAgent("a");

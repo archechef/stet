@@ -130,6 +130,7 @@ export class Submission {
       if (agent.state !== "active") throw new StetError(archivedMessage(agent));
       const base = await this.stet.baseOps.ensureBase();
       const files = await this.stet.agentOps.agentFiles(agent);
+      await this.finishInterruptedSync(agent, files);
       const tip = await files.commitAll(`${opts.title}\n\n${opts.rationale ?? ""}\n\nStet-Agent: ${agentId}`);
       const result: SubmitResult = {
         changeset: null,
@@ -596,6 +597,7 @@ export class Submission {
       const agent = await this.stet.agentOps.requireAgent(agentId);
       if (agent.state !== "active") throw new StetError(archivedMessage(agent));
       const files = await this.stet.agentOps.agentFiles(agent);
+      await this.finishInterruptedSync(agent, files);
       const dirty = await files.uncommitted();
       const tip = await files.tip();
       const refused = dirty.length
@@ -670,10 +672,14 @@ export class Submission {
             message: `stet: pending proposals of ${agentId}\n\nStet-Agent: ${agentId}`,
           })
         : base;
+      // Recorded first: a sync stopped after the checkout is finished from it (release readiness v1).
+      agent.syncing = { tip: commit, base };
+      await this.stet.store.putAgent(agent);
       await files.checkout(commit);
       agent.baseCommit = base;
       agent.lastTip = commit;
       agent.replayedAt = now();
+      delete agent.syncing;
       await this.stet.store.putAgent(agent);
       await this.stet.agentOps.refreshWorkspace(agent);
       await this.stet.store.appendEvent({ type: "synced", agent: agentId, data: { base, stale: stale.map((s) => s.id) } });
@@ -681,6 +687,23 @@ export class Submission {
       const notes = await this.stet.noteOps.deliverNotes(agent);
       return { base, stale, kept: res.applied.length, notes };
     });
+  }
+
+  /**
+   * A sync that stopped after checking out the agent's workspace (its record wasn't written):
+   * where the workspace is at its replay commit, that commit is the agent's tip, as the sync would
+   * have recorded. Otherwise the checkout didn't happen, and nothing changed.
+   */
+  private async finishInterruptedSync(agent: Agent, files: { tip(): Promise<string> }): Promise<void> {
+    const j = agent.syncing;
+    if (!j) return;
+    if ((await files.tip()) === j.tip) {
+      agent.lastTip = j.tip;
+      agent.baseCommit = j.base;
+      agent.replayedAt = now();
+    }
+    delete agent.syncing;
+    await this.stet.store.putAgent(agent);
   }
 
   /** `staleBy`: the item whose accept made this one stale (undoing it makes this one pending again). */

@@ -8,7 +8,7 @@ import { defaultConfig, type StetConfig } from "./config.js";
 import { notFound, StetError } from "./errors.js";
 import { gitRaw, Repo, untrustedWorktreeConfig } from "./git.js";
 import { type HookStatus, hookStatus, installHooks, uninstallHooks } from "./hooks.js";
-import { usesJj } from "./jj.js";
+import { jjParentCount, jjVisible, usesJj } from "./jj.js";
 import { buildIgnores, detectLanguage, documentLanguages, type LanguageProfile, languageCounts, matchesAny, profileFor, profilesFor } from "./lang/index.js";
 import { addToLibrary, type LibraryProfile, libraryModule, readLibrary } from "./lang/library.js";
 import {
@@ -287,7 +287,13 @@ export class Stet {
     const { repo, mainPath, commonDir } = await Stet.locate(cwd);
     let branch = opts.mainBranch ?? (await repo.tryRun(["symbolic-ref", "--short", "HEAD"]));
     // Jujutsu leaves git's HEAD detached: the usual name of its trunk bookmark, if there is one.
-    if (!branch && (await usesJj(mainPath))) for (const b of ["main", "master", "trunk"]) if (!branch && (await repo.revParse(`refs/heads/${b}`))) branch = b;
+    const jj = await usesJj(mainPath);
+    if (!branch && jj) for (const b of ["main", "master", "trunk"]) if (!branch && (await repo.revParse(`refs/heads/${b}`))) branch = b;
+    if (!branch && jj)
+      throw new StetError(
+        "This Jujutsu project has no bookmark 'main', 'master' or 'trunk' to review on. Create one at your last commit " +
+          "(`jj bookmark create main -r @-`), or name yours: `stet init --main <bookmark>`.",
+      );
     if (!branch) throw new StetError("Can't determine the main branch (detached HEAD?). Pass --main <branch>.");
     if (!(await repo.revParse(`refs/heads/${branch}`)))
       throw new StetError(`Branch '${branch}' has no commits yet. Commit your document first, then run \`stet init\`.`);
@@ -474,7 +480,20 @@ export class Stet {
     // on the main line all the same: their working copy is on top of them.
     if (!(await this.jj())) return main;
     const head = await this.detachedHead();
+    // A merge working copy: git's HEAD is only its first parent, and the base would lack the
+    // others' files. Accepting is refused there (`onMainBranch`); the bookmark is the base meanwhile.
+    if (await this.jjMerge()) return main;
     return head && head !== main && (await this.descends(head, main)) ? head : main;
+  }
+
+  /** Whether jj's working copy is a merge (several parents, `jj new a b`). */
+  async jjMerge(): Promise<boolean> {
+    return (await this.jj()) && (await jjParentCount(this.mainPath)) > 1;
+  }
+
+  /** Whether `commit` is still in jj's history (not abandoned or rewritten); false without jj. */
+  async jjKeeps(commit: string): Promise<boolean> {
+    return (await this.jj()) && jjVisible(this.mainPath, commit);
   }
 
   /** Whether the project folder uses Jujutsu on top of git (a `.jj` folder next to `.git`). Checked once. */
@@ -513,13 +532,14 @@ export class Stet {
     if (branch !== null || !(await this.jj())) return branch === cfg.mainBranch;
     const head = await this.detachedHead();
     const main = await this.repo.revParse(`refs/heads/${cfg.mainBranch}`);
-    return !!head && !!main && (await this.descends(head, main));
+    return !!head && !!main && (await this.descends(head, main)) && !(await this.jjMerge());
   }
 
   /** Why the project folder isn't on the main branch, for messages: "on 'draft'", "on a detached HEAD". */
   async whereProjectIs(cfg: StetConfig): Promise<string> {
     const branch = await this.projectBranch();
     if (branch !== null) return `on '${branch}'`;
+    if (await this.jjMerge()) return "working on a jj merge (a change with several parents), which Stet can't review on";
     if (await this.jj()) return `working on a jj change that isn't on top of the bookmark '${cfg.mainBranch}'`;
     return "on a detached HEAD";
   }

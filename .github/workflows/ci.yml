@@ -31,6 +31,33 @@ jobs:
           node packages/cli/dist/index.js doctor || true
           node packages/vscode/dist/stet.mjs --help
 
+  # The Jujutsu tests, with a pinned jj: required here, where elsewhere they skip without jj
+  # (STET_REQUIRE_JJ makes a missing jj fail them).
+  jujutsu:
+    runs-on: ubuntu-latest
+    env:
+      JJ_VERSION: 0.47.1
+      JJ_SHA256: d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7
+      STET_REQUIRE_JJ: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install jj (checksum-checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jj.tar.gz" "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JJ_SHA256}  $RUNNER_TEMP/jj.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/jj" && tar -xzf "$RUNNER_TEMP/jj.tar.gz" -C "$RUNNER_TEMP/jj"
+          install -D -m 755 "$(find "$RUNNER_TEMP/jj" -type f -name jj | head -n 1)" "$HOME/.local/bin/jj"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: jj --version
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
+      - run: npm ci
+      - run: npm run build
+      - run: npx vitest run packages/core/test/jujutsu.test.ts
+
   # Lint, formatting and the tests' types: the same on every platform, so checked once.
   check:
     runs-on: ubuntu-latest

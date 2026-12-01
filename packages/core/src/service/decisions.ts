@@ -1,12 +1,13 @@
 /** Deciding changes (§7.3, §7.4): accept, reject, undo, revise, comment, withdraw, and committing accepts. */
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { captureContext } from "../anchor.js";
 import { type AcceptFailure, applyItems, conflicts, type FileView, locate } from "../apply.js";
 import type { StetConfig } from "../config.js";
 import { itemEffect } from "../effects.js";
 import { notFound, StetError, usageError } from "../errors.js";
-import { jjCommit } from "../jj.js";
+import { jjCommit, jjTracked } from "../jj.js";
 import {
   type Accepted,
   canUndo,
@@ -100,7 +101,9 @@ export class Decisions {
    * (`commitPreview`); when the accepted changes or their files differ from it now (decided or
    * edited elsewhere meanwhile), nothing is committed (code `scope_changed`).
    */
-  async commitAcceptedItems(opts: { subject?: string; scope?: string } = {}): Promise<{ commit: string | null; items: Item[]; yourEdits: string[] }> {
+  async commitAcceptedItems(
+    opts: { subject?: string; scope?: string } = {},
+  ): Promise<{ commit: string | null; items: Item[]; yourEdits: string[]; warnings?: string[] }> {
     return this.stet.store.withLock(async () => {
       const cfg = await this.stet.config();
       await this.requireMainBranch(cfg, "first");
@@ -114,9 +117,10 @@ export class Decisions {
         );
       if (!items.length) return { commit: null, items, yourEdits: [] };
       const yourEdits = await this.filesWithOtherEdits(items, paths, await this.stet.mainHead(cfg));
-      const commit = await this.commitAccepted(items, paths, opts.subject, yourEdits);
+      const warnings: string[] = [];
+      const commit = await this.commitAccepted(items, paths, opts.subject, yourEdits, warnings);
       await this.stet.baseOps.ensureBase();
-      return { commit, items: commit ? items : [], yourEdits: commit ? yourEdits : [] };
+      return { commit, items: commit ? items : [], yourEdits: commit ? yourEdits : [], ...(warnings.length ? { warnings } : {}) };
     });
   }
 
@@ -439,6 +443,9 @@ export class Decisions {
           committed = await this.commitAccepted(
             res.applied.map((a) => a.item).filter(isAccepted), // all of them, accepted just now
             [...res.changes.keys()],
+            undefined,
+            [],
+            warnings,
           ).catch((e: unknown) => {
             // Accepted, in the working copy, just not committed: Finish review can retry.
             if (!(e instanceof StetError)) throw e;
@@ -482,7 +489,14 @@ export class Decisions {
     };
   }
 
-  private async commitAccepted(items: Accepted[], paths: string[], subject?: string, yourEdits: string[] = []): Promise<string | null> {
+  /** `warnings`: what went wrong after the commit was made (it is made all the same). */
+  private async commitAccepted(
+    items: Accepted[],
+    paths: string[],
+    subject?: string,
+    yourEdits: string[] = [],
+    warnings: string[] = [],
+  ): Promise<string | null> {
     const msg = await this.commitMessage(items, subject);
     const body = yourEdits.length
       ? msg.body.replace(/\n\nStet-Applied:/, `\n\nAlso the reviewer's own edits in ${yourEdits.join(", ")}.\n\nStet-Applied:`)
@@ -494,7 +508,28 @@ export class Decisions {
       // With Jujutsu, through jj: a git commit left jj's working-copy change behind as a second
       // head, its description with it.
       if (!(await repo.run(["status", "--porcelain", "--untracked-files=all", "--", ...paths]))) return null;
-      await jjCommit(this.stet.mainPath, paths, `${msg.subject}\n\n${body}`);
+      // A new file jj doesn't track (its `snapshot.auto-track` setting) isn't in a jj commit: the
+      // commit was made without it, and the change recorded as committed.
+      const tracked = await jjTracked(this.stet.mainPath, paths);
+      const untracked: string[] = [];
+      for (const p of paths) if (!tracked.has(p) && (await stat(join(this.stet.mainPath, p)).catch(() => null))) untracked.push(p);
+      if (untracked.length)
+        throw new StetError(
+          `Nothing was committed: jj doesn't track ${untracked.join(", ")} (its snapshot.auto-track setting). ` +
+            `Track ${untracked.length > 1 ? "them" : "it"} (\`jj file track ${untracked.join(" ")}\`), then finish the review again; the changes stay accepted.`,
+        );
+      const before = await repo.revParse("HEAD");
+      const r = await jjCommit(this.stet.mainPath, paths, `${msg.subject}\n\n${body}`);
+      if (r.warning) warnings.push(r.warning);
+      // What jj committed, checked before anything is recorded as committed.
+      const head = await repo.revParse("HEAD");
+      const working = this.stet.workingView();
+      const differ: string[] = [];
+      for (const p of paths) if (head === before || (await repo.blobId(head!, p)) !== (await working.blobId(p))) differ.push(p);
+      if (differ.length)
+        throw new StetError(
+          `jj's commit doesn't hold ${differ.join(", ")} as in your folder, so the changes stay accepted, not committed. Check \`jj log\`, then finish the review again.`,
+        );
       return this.markCommitted(items);
     }
     // The index entries of `paths` before staging them, put back when nothing is committed: a

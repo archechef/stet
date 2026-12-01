@@ -221,7 +221,7 @@ exports.run = async function run() {
           },
           5000,
         ).catch(() => null);
-        check(`accept moves on to the next change (${acceptMs} ms)`, nextSel);
+        check("accept moves on to the next change", nextSel, `${acceptMs} ms`);
         const log = execFileSync("git", ["log", "--format=%s"], { cwd: fx.repo, encoding: "utf8" });
         check("not committed because of the user's own edit", !log.includes("stet: accept"), log);
 

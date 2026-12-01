@@ -1,5 +1,7 @@
 /** Files Stet writes into agent workspaces: instructions, MCP config, guardrails (spec §9, §10). */
 
+import { stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { Repo } from "./git.js";
 import { agentInstructions, STET_MARKER } from "./instructions.js";
 import type { LanguageProfile } from "./lang/index.js";
@@ -13,6 +15,22 @@ export interface CliCommand {
   args: string[];
   /** Extra environment, e.g. ELECTRON_RUN_AS_NODE when running on VS Code's own runtime. */
   env?: Record<string, string>;
+}
+
+/**
+ * The part of a recorded command that is gone: its script, or its program where that is a path
+ * (`/usr/bin/node`, not `node` from the PATH); null when both are there. An update that moved the
+ * script, or removed the Node.js it ran on, left agents with a command that can't start.
+ */
+export async function missingCliPart(cli: CliCommand): Promise<string | null> {
+  const there = (p: string) =>
+    stat(p).then(
+      () => true,
+      () => false,
+    );
+  if (cli.args[0] && isAbsolute(cli.args[0]) && !(await there(cli.args[0]))) return cli.args[0];
+  if ((isAbsolute(cli.command) || /[\\/]/.test(cli.command)) && !(await there(cli.command))) return cli.command;
+  return null;
 }
 
 /** Untracked files Stet manages in a workspace. They are never part of proposals. */

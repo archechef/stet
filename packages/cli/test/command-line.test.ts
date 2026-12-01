@@ -1,6 +1,7 @@
 /** The command table: help from it, options checked per command, and runs in the test's own process. */
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { doctor } from "@stet/core";
 import { describe, expect, it } from "vitest";
 import { edit, outsideDir, PAPER, read, renamed, setup, write } from "../../core/test/helpers.js";
 import { COMMANDS } from "../src/commands.js";
@@ -151,6 +152,46 @@ describe("agent refresh after an update moved the CLI (release readiness v1)", (
     expect((await s.config()).cli).toEqual({ command: "node", args: ["stet"] });
     const mcp = JSON.parse(readFileSync(join(wt, ".mcp.json"), "utf8"));
     expect(mcp.mcpServers.stet).toMatchObject({ command: "node", args: ["stet", "mcp"] });
+  });
+});
+
+describe("agent commands after an update (release readiness follow-up)", () => {
+  const OLD = { command: "/usr/bin/node", args: ["/gone/stet-0.20.0.mjs"] };
+
+  it("refuse a missing name before changing anything", async () => {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER }, { cli: OLD });
+    const { worktree: wt } = await s.newAgent("a");
+    const mcp = readFileSync(join(wt, ".mcp.json"), "utf8");
+    for (const sub of ["refresh", "new"]) {
+      const r = await stet(repo, "agent", sub, "--json");
+      expect(r.code).toBe(EXIT.usage);
+      expect((await s.config()).cli).toEqual(OLD);
+      expect(readFileSync(join(wt, ".mcp.json"), "utf8")).toBe(mcp);
+    }
+    expect((await stet(repo, "agent", "refresh", "nobody")).code).not.toBe(0);
+    expect((await s.config()).cli).toEqual(OLD);
+  });
+
+  it("rewrite, when run again, the workspace the first refresh couldn't", async () => {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER }, { cli: OLD });
+    const a = await s.newAgent("a");
+    await s.newAgent("b");
+    rmSync(join(a.worktree, ".claude"), { recursive: true, force: true });
+    write(a.worktree, ".claude", "in the way\n");
+    expect((await stet(repo, "agent", "refresh", "b")).code).toBe(0);
+    expect((await s.config()).cli).toEqual({ command: "node", args: ["stet"] });
+    rmSync(join(a.worktree, ".claude"), { force: true });
+    expect((await stet(repo, "agent", "refresh", "b")).code).toBe(0);
+    expect(readFileSync(join(a.worktree, ".claude", "settings.json"), "utf8")).toContain("'node' 'stet' guard");
+  });
+
+  it("record the running command when the recorded program is gone, and doctor says so", async () => {
+    const { stet: s, repo } = await setup({ "main.tex": PAPER }, { cli: { command: "/gone/node", args: [join(process.cwd(), "package.json")] } });
+    await s.newAgent("a");
+    const checks = await doctor(repo);
+    expect(checks.find((c) => c.name === "stet command")).toMatchObject({ status: "error", message: expect.stringContaining("/gone/node") });
+    expect((await stet(repo, "agent", "refresh", "a")).code).toBe(0);
+    expect((await s.config()).cli).toEqual({ command: "node", args: ["stet"] });
   });
 });
 

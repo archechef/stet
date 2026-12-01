@@ -1,7 +1,9 @@
 // VS Code integration test: builds a fixture project, starts VS Code with a throwaway profile and
 // the extension under development, and reports the checks from suite.cjs.
 // Usage: node test/integration/run.mjs   (VS Code from PATH, or set VSCODE_EXE; STET_IT_ONLY=proofs,latex-profile
-// runs only those, by fixture kind or runtime)
+// runs only those, by fixture kind or runtime). Each run must report the steps and checks listed
+// in expected.json (a check may be reported as skipped); STET_IT_RECORD=1 writes that file anew
+// from a run that passed, after adding or renaming checks.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,6 +37,10 @@ if (only && (unknown.length || !only.length)) {
   console.error(`STET_IT_ONLY: unknown ${unknown.length ? unknown.map((u) => `'${u}'`).join(", ") : "(empty)"}; use ${[...RUNTIMES, ...KINDS].join(", ")}.`);
   process.exit(2);
 }
+// What each run must report: its steps, and its checks by name (release readiness follow-up).
+const expectedFile = join(here, "expected.json");
+const record = !!process.env.STET_IT_RECORD;
+const expected = existsSync(expectedFile) ? JSON.parse(readFileSync(expectedFile, "utf8")) : {};
 let failedRuns = 0;
 for (const runtime of RUNTIMES) {
   if (only && !only.includes(runtime)) continue;
@@ -47,9 +53,14 @@ for (const kind of KINDS) {
   console.log(`\n— ${kind === "markdown" ? "Markdown project" : kind === "typst" ? "Typst project" : `imported profile: ${kind}`}`);
   failedRuns += runOnce("auto", kind, "custom.cjs") ? 0 : 1;
 }
+if (record && !failedRuns) {
+  writeFileSync(expectedFile, `${JSON.stringify(expected, null, 2)}\n`);
+  console.log(`\nWrote ${expectedFile}.`);
+}
 process.exitCode = failedRuns ? 1 : 0;
 
 function runOnce(runtime, kind = "paper", suite = "suite.cjs") {
+  const label = kind === "paper" ? `runtime ${runtime}` : kind;
   const tmp = mkdtempSync(join(tmpdir(), "stet-vscode-it-"));
   try {
     // The bundled fixture (from `npm run build`) runs without node_modules.
@@ -106,6 +117,19 @@ function runOnce(runtime, kind = "paper", suite = "suite.cjs") {
       !steps.length && "the suite ran no steps",
       !passed && "no check passed",
     ].filter(Boolean);
+    // A clean exit with fewer steps or checks than expected (a suite that stopped early) fails too.
+    const want = expected[label];
+    if (record) expected[label] = { steps, checks: checks.map((c) => c.name) };
+    else if (!want) problems.push(`no expected steps and checks for '${label}' in expected.json (run with STET_IT_RECORD=1)`);
+    else {
+      const names = new Set(checks.map((c) => c.name));
+      const lostSteps = want.steps.filter((n) => !steps.includes(n));
+      const lostChecks = want.checks.filter((n) => !names.has(n));
+      if (lostSteps.length) problems.push(`steps missing: ${lostSteps.join("; ")}`);
+      if (lostChecks.length) problems.push(`checks not reported: ${lostChecks.join("; ")}`);
+      const added = [...names].filter((n) => !want.checks.includes(n) && !/: ran to the end$/.test(n));
+      if (added.length) console.log(`(not in expected.json yet: ${added.join("; ")})`);
+    }
     for (const p of problems) console.error(`✗ ${p}`);
     if (problems.length && r.stderr) console.error(r.stderr.slice(-2000));
     console.log(

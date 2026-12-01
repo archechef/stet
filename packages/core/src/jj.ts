@@ -42,13 +42,55 @@ export function jj(args: string[], cwd: string): Promise<string> {
 }
 
 /**
+ * Of `paths`, those jj tracks in the working copy. A new file isn't tracked where jj's
+ * `snapshot.auto-track` leaves it out: `jj commit` left it out of the commit, and Stet recorded
+ * the change as committed (release readiness follow-up, P1).
+ */
+export async function jjTracked(cwd: string, paths: string[]): Promise<Set<string>> {
+  const out = await jj(["file", "list", "-r", "@", "--", ...paths.map(jjFile)], cwd);
+  return new Set(
+    out
+      .split("\n")
+      .filter(Boolean)
+      .map((p) => p.replace(/\\/g, "/")),
+  );
+}
+
+/** How many parents jj's working copy has: more than one in a merge (`jj new a b`), where git's HEAD shows only the first. */
+export async function jjParentCount(cwd: string): Promise<number> {
+  const out = await jj(["--ignore-working-copy", "log", "--no-graph", "-r", "parents(@)", "-T", 'commit_id ++ "\\n"'], cwd);
+  return out.split("\n").filter(Boolean).length;
+}
+
+/**
+ * Whether `commit` is still in jj's history: not abandoned or rewritten (jj hides the old commit
+ * then). One the working copy only moved away from, to another stack, is.
+ */
+export async function jjVisible(cwd: string, commit: string): Promise<boolean> {
+  const out = await jj(["--ignore-working-copy", "log", "--no-graph", "-r", `${commit} & ::visible_heads()`, "-T", "commit_id"], cwd).catch(() => "");
+  return out.trim().length > 0;
+}
+
+/**
  * Commit `paths` as they are in the working copy, with `message`, as `jj commit` does: those
  * files become a commit on top of the working copy's parent, and the rest of the working copy
  * stays the working copy. Its description, if it had one, stays with it (`jj commit -m` would
- * have given it to Stet's commit).
+ * have given it to Stet's commit). Putting the description back can fail after the commit is
+ * made: said in `warning`, not thrown, as the commit is there (release readiness follow-up).
  */
-export async function jjCommit(cwd: string, paths: string[], message: string): Promise<void> {
+export async function jjCommit(cwd: string, paths: string[], message: string): Promise<{ warning?: string }> {
   const description = await jj(["log", "--no-graph", "-r", "@", "-T", "description"], cwd);
   await jj(["commit", "-m", message, "--", ...paths.map(jjFile)], cwd);
-  if (description.trim()) await jj(["describe", "-m", description.replace(/\n+$/, "")], cwd);
+  if (!description.trim()) return {};
+  const text = description.replace(/\n+$/, "");
+  try {
+    // @ is now the new working-copy change, on top of Stet's commit.
+    await jj(["describe", "-r", "@", "-m", text], cwd);
+    return {};
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    return {
+      warning: `Committed, but your working copy's description couldn't be put back (${why.split("\n")[0]}). Set it again: jj describe -m "${text.split("\n")[0]}"`,
+    };
+  }
 }

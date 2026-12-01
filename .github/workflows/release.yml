@@ -12,9 +12,10 @@ permissions:
   contents: read
 
 jobs:
-  # Builds and tests once; everything published is this job's artifact. The publishing jobs each
-  # need only this one, so one registry failing doesn't hold back the others, and "Re-run failed
-  # jobs" retries just the failed one with the same files (maintainer review b5c54ee, 9).
+  # Builds and tests once; everything published is this job's artifact. The registries publish
+  # only after the GitHub release holds exactly these files; one registry failing doesn't hold back
+  # the other, and "Re-run failed jobs" retries just the failed one with the same files
+  # (maintainer review b5c54ee, 9).
   build:
     runs-on: ubuntu-latest
     permissions:
@@ -50,9 +51,10 @@ jobs:
             notes.md
           if-no-files-found: error
 
-  # The GitHub release with the built files. Safe to run again with the same files: assets already
-  # there must be byte for byte the ones of this run (missing ones are added), so a version never
-  # gets other files than the registries got (release readiness v1, P1).
+  # The GitHub release with the built files, before any registry: its files are the version's one
+  # set. Safe to run again: files already there must be byte for byte this run's, all checked
+  # before anything is uploaded; missing ones are added, checksums last (scripts/github-release.mjs;
+  # release readiness follow-up, P1). A rebuild with other bytes stops here, so no registry gets them.
   github:
     needs: build
     runs-on: ubuntu-latest
@@ -60,6 +62,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           name: release
@@ -67,31 +72,14 @@ jobs:
       - name: Create the GitHub release, or check and complete it
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" release/out/* --verify-tag --title "Stet $VERSION" --notes-file release/notes.md
-            exit 0
-          fi
-          mkdir published
-          for f in release/out/*; do
-            name="$(basename "$f")"
-            if gh release download "$GITHUB_REF_NAME" --pattern "$name" --dir published 2> /dev/null; then
-              if ! cmp -s "$f" "published/$name"; then
-                echo "::error::$name of release $GITHUB_REF_NAME differs from this run's. Published files are never replaced: release a new patch version instead."
-                exit 1
-              fi
-            else
-              gh release upload "$GITHUB_REF_NAME" "$f"
-            fi
-          done
+        run: node scripts/github-release.mjs "$GITHUB_REF_NAME" release/out release/notes.md
 
   # The .vsix the build job built and tested, to the VS Code Marketplace. The Marketplace trusts
   # this workflow file of this repository (a Trusted Publishing policy on the publisher), so only
   # this job gets an OIDC token; it runs no tests or build scripts. --skip-duplicate: a re-run
   # after the version is already live succeeds.
   marketplace:
-    needs: build
+    needs: [build, github]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -112,7 +100,7 @@ jobs:
 
   # The same .vsix to Open VSX, once the OVSX_PAT secret exists.
   openvsx:
-    needs: build
+    needs: [build, github]
     runs-on: ubuntu-latest
     permissions:
       contents: read

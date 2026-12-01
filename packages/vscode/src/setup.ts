@@ -1,7 +1,7 @@
 /** *Set up project*: a folder made a Stet project, with git and an identity for commits if it has none. */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, gitIdentity, matchesAny, plural, Repo, readLibrary, Stet } from "@stet/core";
+import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, gitIdentity, jj, matchesAny, plural, Repo, readLibrary, Stet, usesJj } from "@stet/core";
 import * as vscode from "vscode";
 import type { StetExtension } from "./extension.js";
 import type { Project } from "./project.js";
@@ -136,6 +136,28 @@ export class SetupWizard {
           );
           if (!pick) return;
           opts.language = pick.id;
+        }
+      }
+      // No branch checked out (Jujutsu leaves git's HEAD detached) and none of the usual names:
+      // asked which, where setup failed with "Can't determine the main branch" (release readiness follow-up).
+      if (!already && !(await repo.tryRun(["symbolic-ref", "--short", "HEAD"]))) {
+        const branches = (await repo.run(["for-each-ref", "--format=%(refname:short)", "refs/heads"])).split("\n").filter(Boolean);
+        if (!["main", "master", "trunk"].some((b) => branches.includes(b))) {
+          const isJj = await usesJj(loc.mainPath);
+          const create = "$(add) Create the bookmark 'main' at your last commit";
+          const pick = await vscode.window.showQuickPick(
+            [
+              ...branches.map((b) => ({ label: b, description: isJj ? "bookmark" : "branch" })),
+              ...(isJj ? [{ label: create, description: "jj bookmark create main -r @-" }] : []),
+            ],
+            {
+              title: `Which ${isJj ? "bookmark" : "branch"} of ${folder.name} is your main line of work?`,
+              placeHolder: "Agents start from it, and you accept their changes on it",
+            },
+          );
+          if (!pick) return;
+          if (pick.label === create) await jj(["bookmark", "create", "main", "-r", "@-"], loc.mainPath);
+          else opts.mainBranch = pick.label;
         }
       }
       const stet = await Stet.init(dir, opts);

@@ -271,4 +271,36 @@ describe("two like sentences on one line (release readiness v1, P1)", () => {
     expect(read(repo, "main.tex")).toContain("is unauthorized. Reject the request if its token is invalid.\n");
     expect((await stet.getItem(item!.id))!.status).toBe("pending");
   });
+
+  it("also on a line too long to compare character by character (release readiness follow-up, P1)", async () => {
+    const filler = "Some words in between that stay as they are. ".repeat(150);
+    const line = `${filler}Reject the request if its token is invalid. ${filler}Reject the request if its token is invalid. ${filler}\n`;
+    expect(line.length).toBeGreaterThan(20_000);
+    const { stet, repo } = await setup({ "main.md": `# Title\n\n${line}` });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.md", `# Title\n\n${line.replace("is invalid.", "is unexpected.")}`);
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    write(repo, "main.md", `# Title\n\n${line.replace("is invalid.", "is unauthorized.")}`);
+    await expect(stet.accept([item!.id], { commit: false })).rejects.toThrow(/Nothing was applied/);
+    expect(read(repo, "main.md")).toContain(`Reject the request if its token is invalid. ${filler}\n`);
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+  });
+});
+
+describe("a word rewritten at the change's place, and written in a like section (release readiness follow-up, P1)", () => {
+  const section = (word: string) =>
+    `## Check\n\nA request carries a token. The check fails when the token is ${word}. Then the server answers with an error.\n\n`;
+  const DOC = `# Doc\n\n${section("invalid")}${section("valid")}${section("expired")}End.\n`;
+  it("isn't changed in the other section by an accept", async () => {
+    const { stet, repo } = await setup({ "main.md": DOC });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.md", DOC.replace("is invalid.", "is unexpected."));
+    const [item] = (await stet.submit("a", { title: "t" })).items;
+    expect(item!.oldText).toBe("invalid");
+    const mine = `# Doc\n\n${section("unauthorized")}${section("invalid")}${section("expired")}End.\n`;
+    write(repo, "main.md", mine);
+    await expect(stet.accept([item!.id], { commit: false })).rejects.toThrow(/Nothing was applied/);
+    expect(read(repo, "main.md")).toBe(mine);
+    expect((await stet.getItem(item!.id))!.status).toBe("pending");
+  });
 });

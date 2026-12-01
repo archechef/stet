@@ -246,4 +246,14 @@ describe("a Review file saved after another view changed a wording (release read
     expect((await stet.getItem(items[0]!.id))!.draft).toBe("hard task");
     expect((await stet.getItem(items[1]!.id))!.draft).toBeUndefined();
   });
+
+  it("refuses edits to a change decided since, and saves nothing (release readiness follow-up)", async () => {
+    const { stet, items, whole } = await two();
+    await stet.accept([items[0]!.id], { commit: false });
+    const r = await stet.saveReview(whole, whole.content.replace("the task of", "the big task of").replace("$a+b=d$", "$a+b=e$"));
+    expect(r).toEqual({ error: expect.stringMatching(new RegExp(`${items[0]!.id.replace(".", "\\.")} was decided since.*nothing was saved`)) });
+    expect((await stet.getItem(items[1]!.id))!.draft).toBeUndefined();
+    // Not edited here, a decided change is no reason to refuse the rest.
+    expect(await stet.saveReview(whole, whole.content.replace("$a+b=d$", "$a+b=e$"))).toEqual({ changed: [items[1]!.id] });
+  });
 });

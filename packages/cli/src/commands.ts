@@ -32,6 +32,7 @@ import {
   isNoteId,
   itemEffect,
   libraryDirectory,
+  missingCliPart,
   moveOthers,
   NOTIFY_TRIGGER_TEXT,
   NOTIFY_TRIGGERS,
@@ -148,6 +149,18 @@ async function agentOption(stet: Stet, opt: Opts): Promise<string | undefined> {
   if (!all.some((a) => a.id === opt.agent))
     throw notFound(`Unknown agent '${opt.agent}'${all.length ? ` (there are: ${all.map((a) => a.id).join(", ")})` : " (there are no agents yet)"}.`);
   return opt.agent;
+}
+
+/**
+ * The command recorded for agents, made current before an agent's workspace is written: this one
+ * where it is gone (an update installed the CLI under a new file name, or removed the Node.js it
+ * ran on), so the refresh doesn't write the missing one again; and workspaces a refresh missed
+ * before, rewritten now (release readiness follow-up).
+ */
+async function upToDateCli(stet: Stet, cwd: string, self: CliCommand): Promise<void> {
+  const cli = (await stet.config()).cli;
+  if (!cli) await Stet.init(cwd, { cli: self });
+  else await stet.setCli((await missingCliPart(cli)) ? self : cli);
 }
 
 function need(v: string | undefined, what: string): string {
@@ -412,12 +425,10 @@ export const COMMANDS: Command[] = [
       if (sub === "new") {
         const kind = opt.kind ?? "other";
         if (!isAgentKind(kind)) throw usageError(`Unknown kind '${kind}' (use ${AGENT_KINDS.join(", ")}).`);
-        // The command recorded for agents is gone (an update installed the CLI under a new file
-        // name): this one instead, so the refresh doesn't write the missing one again.
-        const cli = (await stet.config()).cli;
-        if (!cli) await Stet.init(cwd, { cli: self });
-        else if (!existsSync(cli.args[0] ?? cli.command)) await stet.setCli(self);
-        const a = await stet.newAgent(need(name, "agent name"), { kind, ...(opt.path ? { path: opt.path } : {}) });
+        // Checked before anything changes: a usage error rewrote the project's settings first.
+        const id = need(name, "agent name");
+        await upToDateCli(stet, cwd, self);
+        const a = await stet.newAgent(id, { kind, ...(opt.path ? { path: opt.path } : {}) });
         const launch =
           kind === "codex"
             ? `  cd "${a.worktree}" && codex\n  (or open the folder in the Codex app/IDE; its .codex/config.toml needs the folder to be trusted)`
@@ -433,12 +444,10 @@ export const COMMANDS: Command[] = [
         );
       }
       if (sub === "refresh") {
-        // The command recorded for agents is gone (an update installed the CLI under a new file
-        // name): this one instead, so the refresh doesn't write the missing one again.
-        const cli = (await stet.config()).cli;
-        if (!cli) await Stet.init(cwd, { cli: self });
-        else if (!existsSync(cli.args[0] ?? cli.command)) await stet.setCli(self);
-        const r = await stet.refreshWorkspace(need(name, "agent name"));
+        const id = need(name, "agent name");
+        if (!(await stet.listAgents()).some((a) => a.id === id)) throw notFound(`Unknown agent '${id}'.`);
+        await upToDateCli(stet, cwd, self);
+        const r = await stet.refreshWorkspace(id);
         return out(
           () =>
             `Refreshed ${name}: ${r?.written.join(", ")}` +
@@ -965,7 +974,8 @@ export const COMMANDS: Command[] = [
         () =>
           r.commit
             ? `Committed ${r.items.map((i) => i.id).join(", ")} as ${r.commit.slice(0, 7)}.` +
-              (r.yourEdits.length ? `\n${yellow("!")} Stet commits whole files: this includes your own edits in ${r.yourEdits.join(", ")}.` : "")
+              (r.yourEdits.length ? `\n${yellow("!")} Stet commits whole files: this includes your own edits in ${r.yourEdits.join(", ")}.` : "") +
+              (r.warnings ?? []).map((w) => `\n${yellow("!")} ${w}`).join("")
             : "Nothing to commit: all accepted items are committed.",
         r,
       );

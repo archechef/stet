@@ -38,9 +38,15 @@ export class Drafts {
       // Changes that grew over words reworded next to them: the same change, written wider
       // (old and new text both take in those words), if the words are as the change's base has them.
       const wider = new Map<string, Item>();
+      // Edited, but decided (or gone) since this document was opened: refused with the rest, as
+      // saving the others alone dropped these edits without a word (release readiness follow-up).
+      const decided: string[] = [];
       for (const [id, g] of mapped.grown) {
         const it = await this.stet.store.getItem(id);
-        if (!it || !isLive(it.status)) continue;
+        if (!it || !isLive(it.status)) {
+          decided.push(id);
+          continue;
+        }
         const r = doc.regions.find((x) => x.id === id)!;
         const before = doc.content.slice(r.start - g.before, r.start);
         const after = doc.content.slice(r.end, r.end + g.after);
@@ -75,7 +81,10 @@ export class Drafts {
         const displayed = r ? doc.content.slice(r.start, r.end) : undefined;
         if (text === displayed && !wider.has(id)) continue;
         const it = wider.get(id) ?? (await this.stet.store.getItem(id));
-        if (!it || !isLive(it.status)) continue;
+        if (!it || !isLive(it.status)) {
+          if (!decided.includes(id)) decided.push(id);
+          continue;
+        }
         const stored = (await this.stet.store.getItem(id))!;
         if (displayed !== undefined && (stored.draft ?? stored.newText) !== displayed) {
           conflicts.push(id);
@@ -85,6 +94,12 @@ export class Drafts {
         else it.draft = text;
         writes.push(it);
       }
+      if (decided.length)
+        return {
+          error:
+            `${decided.join(", ")} ${decided.length > 1 ? "were" : "was"} decided since this review was opened, and you edited ${decided.length > 1 ? "them" : "it"} here; nothing was saved. ` +
+            "Copy your edits, close this review and open it again.",
+        };
       if (conflicts.length)
         return {
           error:

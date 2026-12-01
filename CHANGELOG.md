@@ -14,8 +14,22 @@ Fixes, from a release-readiness review:
 - **A store of a newer Stet is left as it is** also by `stet init` (it recreated missing folders) and agent refreshes (they rewrote the agent's tool settings before refusing); VS Code no longer installs its CLI into such a store.
 - **The minimum versions are stated right:** VS Code 1.101, and Node.js 22 for `stet.runtime` `auto`.
 
+Fixes, from a follow-up review:
+- **Accept never changes a like sentence elsewhere when you rewrote the change's words.** With the word a change replaces rewritten by you, and the same word in a like sentence of a very long line, or written by you in a like section, accepting changed that one. Where the text around the change's place is still there, the change now can't be located (Reject or Revise), however alike the other place is.
+- **A sync keeps a change you made the same way elsewhere.** A replacement whose old text was still at its place went stale as already made when you had made the same word change in a like section.
+- **A Review file whose changes were decided since is refused** when you edited them in it, and nothing is saved; saving the rest dropped those edits without a word.
+- **A sync that stopped after updating the agent's workspace is finished by the next sync or submit,** where they refused it ("unsubmitted commits") or proposed Stet's own replay as the agent's changes.
+- **Jujutsu:**
+  - A new file jj doesn't track (`snapshot.auto-track`) isn't recorded as committed: its change stays accepted, not committed, and Stet says to `jj file track` it. Stet checks what jj committed before recording anything.
+  - A merge working copy (`jj new a b`) is refused for accepting, in either parent order, where one order was allowed and its agents missed the other parent's files.
+  - Moving the working copy to another line (`jj new main`) no longer reopens changes Stet committed: they are still committed when you come back.
+  - When jj's working copy description can't be put back after a commit, the commit is still recorded, and you are told.
+  - A new jj project without a main bookmark says how to make one (`jj bookmark create main -r @-`); VS Code's setup asks which bookmark, or creates `main`.
+- **`stet agent new` and `stet agent refresh` check their arguments before anything changes** (a missing name changed the project's settings, then failed). A refresh run again rewrites the workspaces an earlier one couldn't; a removed Node.js is noticed like a moved script, by the refresh and `stet doctor`, which also names workspaces left on an old command.
+
 Release process:
-- **Files published under a version are never replaced.** Run again, the release job checks that the GitHub release's files are byte for byte the ones it built and adds missing ones; any change after publishing needs a new patch version (CONTRIBUTING.md).
+- **Files published under a version are never replaced.** Run again, the release job checks that the GitHub release's files are byte for byte the ones it built, all of them before uploading anything, and adds missing ones, the checksums last; any change after publishing needs a new patch version (CONTRIBUTING.md). The registries publish only after the GitHub release, so a rebuild with other bytes never reaches them.
+- **The Jujutsu tests run in CI** with a pinned jj, and fail there instead of skipping. The VS Code integration test checks that each run reports every expected step and check (`test/integration/expected.json`).
 
 ## 0.21.1 — 2026-12-01
 

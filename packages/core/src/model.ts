@@ -15,6 +15,12 @@ export interface Agent {
   lastTip: string;
   /** When the agent branch was last rebuilt (resolved items before this are gone from it). */
   replayedAt: string;
+  /**
+   * A sync under way: its replay commit and review base, recorded before the workspace is checked
+   * out there. A sync that stopped after the checkout is finished from it at the next sync or
+   * submit; the replay commit was taken for an unsubmitted commit of the agent's.
+   */
+  syncing?: { tip: string; base: string };
   feedbackCursor: number;
   createdAt: string;
   state: "active" | "archived";

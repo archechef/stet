@@ -1,4 +1,5 @@
 /** `stet doctor`: environment and repository health checks. */
+
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -9,6 +10,7 @@ import { PROFILES, profilesFor } from "./lang/index.js";
 import { isLive } from "./model.js";
 import { pathExists } from "./paths.js";
 import { BASE_REF, Stet } from "./service.js";
+import { missingCliPart } from "./workspace.js";
 import { verifyAgentWorktree } from "./worktree.js";
 
 export interface DoctorCheck {
@@ -182,14 +184,26 @@ export async function doctor(cwd: string): Promise<DoctorCheck[]> {
     });
 
   if (!cfg.cli) add({ name: "stet command", status: "warn", message: "not recorded; agent workspaces get no MCP/guard config", fix: "stet init" });
-  else if (!(await pathExists(cfg.cli.args[0] ?? cfg.cli.command)))
-    add({
-      name: "stet command",
-      status: "error",
-      message: `${cfg.cli.args[0] ?? cfg.cli.command} no longer exists (Stet moved?)`,
-      fix: "stet agent refresh <name> with the new stet (it records itself), or stet init with it; agents' workspaces are rewritten",
-    });
-  else add({ name: "stet command", status: "ok", message: [cfg.cli.command, ...cfg.cli.args].join(" ") });
+  else {
+    // The script, or the program running it (a Node.js removed by an update; release readiness follow-up).
+    const gone = await missingCliPart(cfg.cli);
+    const unrefreshed = (await stet.store.state()).unrefreshed ?? [];
+    if (gone)
+      add({
+        name: "stet command",
+        status: "error",
+        message: `${gone} no longer exists (Stet or Node.js moved?)`,
+        fix: "stet agent refresh <name> with the new stet (it records itself), or stet init with it; agents' workspaces are rewritten",
+      });
+    else add({ name: "stet command", status: "ok", message: [cfg.cli.command, ...cfg.cli.args].join(" ") });
+    if (unrefreshed.length)
+      add({
+        name: "agent workspaces",
+        status: "warn",
+        message: `not rewritten for the current stet command: ${unrefreshed.join(", ")} (the last try failed)`,
+        fix: `stet agent refresh ${unrefreshed[0]}`,
+      });
+  }
 
   const home = homedir();
   const claudeJson = await readFile(join(home, ".claude.json"), "utf8").catch(() => "");

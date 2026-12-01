@@ -15,6 +15,7 @@ export type { HookStatus } from "./hooks.js";
 export { findInbox, followInbox, type InboxLine } from "./inbox.js";
 export { type InlineDiff, inlineDiff } from "./inline.js";
 export { archivedMessage } from "./instructions.js";
+export { jj, usesJj } from "./jj.js";
 export {
   buildIgnores,
   DOCUMENT_LANGUAGES,
@@ -45,5 +46,5 @@ export { Stet } from "./service.js";
 export type { Edit } from "./split.js";
 export { CHANGED_FILE } from "./store.js";
 export { changeSummary, isSafeRepoPath, lineDiff, lineOf, oneLine, paragraphChange, plural, printable, spokenChange, summaryTexts } from "./text.js";
-export type { CliCommand, WorkspaceResult } from "./workspace.js";
+export { type CliCommand, missingCliPart, type WorkspaceResult } from "./workspace.js";
 export { verifyAgentWorktree } from "./worktree.js";

@@ -117,8 +117,9 @@ Everything Stet stores lives in the hidden `.git/stet/` folder of your project. 
 **Overleaf:** clone the project with Overleaf's git integration and open that clone in VS Code. Nothing else is needed.
 
 **Jujutsu:** a project that uses [Jujutsu](https://jj-vcs.github.io/jj/) on top of git (a `.jj` folder next to `.git`, made with `jj git init --colocate`) works too. What differs:
-- Stet works on the line of your main bookmark (`main` or `master`, found when you set up): accepting needs your working copy on top of it, or on top of your own commits after it. Bookmarks don't move by themselves in jj, so you don't have to move it; agents see your commits after it as well. On another line, accepting is refused until you are back (`jj new main`).
-- Stet commits accepted changes with `jj commit` (when it commits: **Finish review**, or `autoCommit`). Your working copy's description stays with your remaining edits.
+- **Make a main bookmark first.** A new jj project has none, and Stet needs one to work on: `jj bookmark create main -r @-` puts it at your last commit. Stet finds `main`, `master` or `trunk`; setup asks which one when it finds none of these, and can create `main` for you.
+- Stet works on the line of that bookmark: accepting needs your working copy on top of it, or on top of your own commits after it. Bookmarks don't move by themselves in jj, so you don't have to move it; agents see your commits after it as well. On another line, or on a merge (`jj new a b`), accepting is refused until you are back (`jj new main`). Going to another line for a while doesn't undo what Stet committed: back on top of it, it is as before.
+- Stet commits accepted changes with `jj commit` (when it commits: **Finish review**, or `autoCommit`). Your working copy's description stays with your remaining edits. A new file jj doesn't track (its `snapshot.auto-track` setting) isn't committed: its change stays accepted, and Stet says to track it (`jj file track <file>`).
 - Agents' branches (`stet/…`) show up as bookmarks in jj. To keep them out of `jj log` in this project: `jj config set --repo revsets.log '(present(@) | ancestors(immutable_heads().., 2) | present(trunk())) ~ (::bookmarks(glob:"stet/*") ~ ::@)'`.
 - Agents use git in their workspaces; Stet's guard stops them from running `jj`, which would find your repository from there.
 

@@ -814,6 +814,7 @@ export class ReviewCommands {
         const r = await p.stet.commitAcceptedItems({ subject: edited, scope });
         if (r.commit) this.ext.undos.forgetAccepts(p);
         announce(r.commit ? `$(git-commit) Committed ${r.items.map((i) => i.id).join(", ")}` : "Nothing to commit", 5000);
+        for (const w of r.warnings ?? []) void vscode.window.showWarningMessage(w);
       } catch (e) {
         if (!(e instanceof StetError && e.code === "scope_changed")) throw e;
         again = "Nothing was committed: the accepted changes or their files changed since you were asked (in the CLI or another window).";

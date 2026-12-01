@@ -180,6 +180,18 @@ function stretches(changes: { value: string; added?: boolean; removed?: boolean 
 const HUNK_CHARS = 20_000;
 const HUNK_EDITS = 4_000;
 
+/** The text two strings start and end with alike, as unchanged stretches. */
+function edges(a: string, b: string): Stretch[] {
+  let p = 0;
+  while (p < a.length && p < b.length && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  let q = 0;
+  while (q < a.length - p && q < b.length - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const out: Stretch[] = [];
+  if (p) out.push({ refStart: 0, refEnd: p, tgtStart: 0 });
+  if (q) out.push({ refStart: a.length - q, refEnd: a.length, tgtStart: b.length - q });
+  return out;
+}
+
 function buildMapper(ref: string, target: string): Mapper {
   const lines = diffLines(ref, target);
   const equal = stretches(lines);
@@ -188,8 +200,8 @@ function buildMapper(ref: string, target: string): Mapper {
   // offset falls in them (once each). A change in a line you edited elsewhere, a word deleted
   // before a sentence you reworded, kept its place only through its context, and with enough of
   // that rewritten it could not be located.
-  const hunks = new Map<number, Stretch[] | null>();
-  /** The changed lines after unchanged stretch `k` (-1: at the start), and their character diff (null if too large). */
+  const hunks = new Map<number, Stretch[]>();
+  /** The changed lines after unchanged stretch `k` (-1: at the start), and their character diff. */
   const hunk = (k: number) => {
     const prev = equal[k];
     const next = equal[k + 1];
@@ -198,8 +210,13 @@ function buildMapper(ref: string, target: string): Mapper {
     const r1 = next?.refStart ?? ref.length;
     const t1 = next?.tgtStart ?? target.length;
     if (!hunks.has(k)) {
-      const d = r1 - r0 > HUNK_CHARS || t1 - t0 > HUNK_CHARS ? undefined : diffChars(ref.slice(r0, r1), target.slice(t0, t1), { maxEditLength: HUNK_EDITS });
-      hunks.set(k, d ? stretches(d) : null);
+      const a = ref.slice(r0, r1);
+      const b = target.slice(t0, t1);
+      const d = a.length > HUNK_CHARS || b.length > HUNK_CHARS ? undefined : diffChars(a, b, { maxEditLength: HUNK_EDITS });
+      // Too large to compare (a long line): at least what it starts and ends with is unchanged. A
+      // sentence of a 20,000-character line was taken for another one's like words (release
+      // readiness follow-up, P1).
+      hunks.set(k, d ? stretches(d) : edges(a, b));
     }
     return { r0, t0, r1, t1, inner: hunks.get(k)! };
   };
@@ -218,7 +235,7 @@ function buildMapper(ref: string, target: string): Mapper {
   };
   const inHunk = (offset: number, isEnd: boolean): number | null => {
     const h = hunk(before(offset, false));
-    if (offset < h.r0 || offset > h.r1 || !h.inner) return null;
+    if (offset < h.r0 || offset > h.r1) return null;
     const at = inStretches(h.inner, offset - h.r0, isEnd);
     return at === null ? null : h.t0 + at;
   };
@@ -234,7 +251,7 @@ function buildMapper(ref: string, target: string): Mapper {
   const unchanged = (start: number, end: number) => {
     if (equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart))) return true;
     const h = hunk(before(start, true));
-    if (start < h.t0 || end > h.t1 || !h.inner) return false;
+    if (start < h.t0 || end > h.t1) return false;
     return h.inner.some((s) => h.t0 + s.tgtStart <= start && end <= h.t0 + s.tgtStart + (s.refEnd - s.refStart));
   };
   return Object.assign(map, { unchanged });
@@ -273,6 +290,9 @@ export function alreadyMade(item: Anchorable & { newText: string }, target: stri
   const { start, end } = item.range;
   const added = item.newText.trim();
   if (!added || !target.includes(added) || ref.slice(start, end) !== item.oldText) return false;
+  // A replacement whose old text is still at its place isn't made, whatever like text is elsewhere
+  // (a word changed the same way in a like section; release readiness follow-up, P1).
+  if (item.oldText && anchor(item, target, ref) !== null) return false;
   const made = ref.slice(0, start) + item.newText + ref.slice(end);
   const range = { start, end: start + item.newText.length };
   if (
@@ -280,9 +300,7 @@ export function alreadyMade(item: Anchorable & { newText: string }, target: stri
     findOldText({ oldText: item.newText, range, context: captureContext(made, range.start, range.end) }, target, made) !== null
   )
     return true;
-  return (
-    added.length >= ADDED_CHARS && !ref.includes(added) && accepted.some((t) => t.includes(added)) && (!item.oldText || anchor(item, target, ref) === null)
-  );
+  return added.length >= ADDED_CHARS && !ref.includes(added) && accepted.some((t) => t.includes(added));
 }
 
 /**
@@ -326,12 +344,21 @@ function findOldText(item: Anchorable, target: string, ref?: string): Span | nul
   // An undo found another accepted change's words there and reverted that one.
   const elsewhere = (sp: Span) => !!oldText && !!mapper?.unchanged(sp.start, sp.end);
 
+  // Both ends of the change's place are still there, with other text between: the reviewer
+  // rewrote it there. Its old text found elsewhere is another occurrence (the same word in a like
+  // section, written since), never the change's own (release readiness follow-up, P1).
+  let rewritten = false;
   // 2. Mapped path.
   if (ref !== undefined) {
     const map = mapper!;
     if (oldText) {
       const s = map(range.start, false);
       const e = map(range.end, true);
+      // The ends of the text before and after it: there even when the change's own first or last
+      // characters were rewritten.
+      const from = map(range.start, true);
+      const to = map(range.end, false);
+      if (from !== null && to !== null && from <= to && !target.slice(from, to).includes(oldText)) rewritten = true;
       if (s !== null && e !== null && e - s === oldText.length && check(s, e)) {
         // The line diff can pair the item's sentence with the same sentence elsewhere: sections
         // that share lines, swapped, have it map into the other section, whose own text surrounds
@@ -369,6 +396,7 @@ function findOldText(item: Anchorable, target: string, ref?: string): Span | nul
     }
   }
 
+  if (rewritten) return null;
   // 3. Exact search with full context.
   const exact = exactWithContext(item, target);
   if (exact && !elsewhere(exact)) return exact;

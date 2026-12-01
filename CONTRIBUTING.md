@@ -88,7 +88,7 @@ The `.vsix` contains the extension and its own copy of the `stet` CLI. Users nee
    git push && git push origin v0.4.0
    ```
 
-The tag starts `.github/workflows/release.yml`. Its `build` job checks that every version matches the tag (the lock file included), builds and runs the tests. Three jobs then publish its files, each on its own, so one failing holds back none of the others and **Re-run failed jobs** retries only that one, with the same files. The `github` job creates the GitHub release with the files below. Run again, it checks that the files already there are the same as this run's, adds missing ones, and fails if one differs: a version's files are never replaced.
+The tag starts `.github/workflows/release.yml`. Its `build` job checks that every version matches the tag (the lock file included), builds and runs the tests. The `github` job then makes the GitHub release with the files below (`scripts/github-release.mjs`): as a draft, the checksums uploaded last, published once complete. Run again, it first checks that every file already there is byte for byte this run's (a file it can't download fails the run), and only then adds missing ones; one that differs fails it, and nothing is uploaded: a version's files are never replaced. The two registry jobs run only after it, each on its own, so a rebuild with other bytes never reaches a registry, one registry failing doesn't hold back the other, and **Re-run failed jobs** retries only the failed one, with the same files.
 - `stet-vscode-<version>.vsix`, the VS Code extension;
 - `stet-<version>.mjs`, the whole CLI in one file (`node stet-<version>.mjs`, Node.js 22 or newer);
 - `SHA256SUMS.txt`;
