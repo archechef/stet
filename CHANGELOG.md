@@ -14,6 +14,7 @@ Fixes, from a bug hunt on 0.22.1:
 - **Jujutsu:** an agent's proposal in a file the reviewer's squash also changed is followed, not proposed again; the agent's edit in such a file is merged when the workspace moves onto the rewritten commits (as `git merge-file` does); a move Stet can't make records nothing.
 - **Permissions:** a renamed executable stays executable, through accept and undo. A file made executable, or a change of its mode alone, isn't proposed (Stet proposes contents): the agent and the reviewer are told.
 - **VS Code: an older single-change editor no longer overwrites wording saved since** in another view; the save is refused and your text stays in the editor.
+- **Sandboxed commands can't write the workspace's tool settings** (`.mcp.json`, `.claude/settings.json`, `.codex/`), which start programs outside the sandbox: Stet's Claude settings deny them explicitly (`sandbox.filesystem.denyWrite`), where this rested on Claude Code's defaults. SECURITY.md says what protects them with each tool.
 - **A note on lines that aren't in the file, or the wrong way round, is refused** (`stet note a main.md:990-991`), where it was put at the end of the file.
 
 ## 0.22.1 — 2026-12-02

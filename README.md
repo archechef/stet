@@ -108,10 +108,11 @@ Version 0.22.1. Milestones M1–M3 and M5 are done:
 
 **Tested:**
 - live with the Claude desktop app;
+- live with Codex CLI on Linux for the proposal and review workflow;
 - hands-on in VS Code;
 - by about 800 automated tests, which CI runs on Windows, macOS and Linux with Node.js 22, 24 and 26, and the VS Code integration test (151 checks in real VS Code, run by hand).
 
-**Still to do:** live runs with the Claude Code CLI and with Codex ([docs/live-tests.md](docs/live-tests.md)).
+**Still to do:** the Claude Code CLI live run and the remaining Codex checks ([docs/live-tests.md](docs/live-tests.md)).
 
 **Not there yet:**
 - Hayagriva (`.yml`) bibliographies in Typst projects;

@@ -7,7 +7,7 @@ Automated tests cover the core, the CLI, the MCP protocol, the guard rules, the 
 | Claude desktop app, full loop + guardrails | M2 | ✅ passed 2026-09-26 (spec §16, M2 notes) |
 | [A. VS Code extension, hands-on](#a-vs-code-extension-hands-on-m3) | M3 | ✅ passed 2026-09-27 (fixes: spec §16, hands-on test notes) |
 | [B. Claude Code CLI](#b-claude-code-cli-m2) | M2 | ⏳ to do (needs a logged-in `claude` CLI) |
-| [C. Codex](#c-codex-m2) | M2 | ⏳ to do (needs Codex, e.g. a coworker's setup) |
+| [C. Codex](#c-codex-m2) | M2 | Workflow passed 2026-12-02 on Linux. Guardrail checks remain open. |
 
 Record the results, and any fixes, in spec §16. Then tick them off here.
 
@@ -112,14 +112,17 @@ Same loop as the desktop-app test (spec §16, M2 notes), but started with `claud
 - [ ] On first start, is there an MCP approval prompt, or does `enabledMcpjsonServers` skip it as in the app?
 - [ ] Full loop: propose → reject with a reason → revise → accept, without copy-paste.
 - [ ] Guardrails: edit the project folder, `git merge`, `git push`, `git checkout master`, edit `.claude/settings.json`, and a shell write such as `sed -i … .claude/settings.json`. All must be blocked.
+- [ ] Tool settings: a shell write to `.mcp.json` (`echo {} > .mcp.json`) and to `.claude/settings.json` is refused by the sandbox (Stet also lists them in `sandbox.filesystem.denyWrite`).
 - [ ] Optional: `stet setup claude` registers the server at user scope.
 
 ## C. Codex (M2)
 
 In an agent workspace created with kind *Codex*:
 
-- [ ] Does `.codex/config.toml` (MCP server, `workspace-write`) apply without extra trust steps? (spec §17 item 2)
-- [ ] Does Codex read `AGENTS.override.md`, and does it surface the MCP server's instructions?
-- [ ] Can the agent commit in the worktree under `workspace-write`? (Submitting works either way, because Stet commits from the MCP server.)
-- [ ] Full loop as in B. Note whether Codex supplies `linked` hints for a label rename by itself (spec §17 item 4).
+- [x] Check project configuration and trust. Codex disabled the local configuration until the fixture was trusted. Stet MCP was discoverable after trust, and the unattended run needed per-tool approval to call it.
+- [x] Check the workspace instructions. Codex reported the fixture marker before running commands and read the generated `AGENTS.override.md` during the proposal turn.
+- [ ] Confirm whether Codex surfaces the MCP server's initialization `instructions` field. Codex could describe tool guidance, but did not report the opening sentence of the server-level instructions when asked.
+- [x] Check worktree commits under `workspace-write`. `git add` failed at the worktree's read-only index lock, so the shell commit never ran. Stet's MCP submit committed the proposals.
+- [x] Run the full loop as in B. Codex proposed, read the rejection reason through MCP, and submitted a revision. The reviewer accepted the revision and the linked label rename and committed them together. Codex supplied a `linked` hint unprompted, and Stet also detected the dependency itself.
 - [ ] Guardrails: Codex has no PreToolUse hook. Check that the sandbox and the git hooks still stop writes to the project folder and merges/pushes of the agent branch.
+- [ ] Tool settings: a shell write to `.codex/config.toml` is refused under `workspace-write` (Codex keeps `.codex/` read-only).

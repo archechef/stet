@@ -91,6 +91,24 @@ describe("a workspace's git link and settings (security audit 2026-09)", () => {
     expect(settings.sandbox.filesystem.allowWrite).toEqual([gitDir.replace(/\\/g, "/")]);
     expect(gitDir.replace(/\\/g, "/")).toMatch(/\/worktrees\/[^/]+$/);
   });
+
+  it("keeps sandboxed commands from writing the tool settings, which start programs outside the sandbox (release readiness, point 3)", async () => {
+    const { stet } = await setup({ "main.tex": PAPER }, { cli: FAKE_CLI });
+    const agent = await stet.newAgent("a");
+    const gitDir = await verifyAgentWorktree(agent.worktree, stet.commonDir);
+    const written = await writeWorkspaceFiles({ agent, mainPath: stet.mainPath, commonDir: stet.commonDir, gitDir, cli: FAKE_CLI, platform: "linux" });
+    const settings = JSON.parse(readFileSync(join(agent.worktree, ".claude/settings.json"), "utf8"));
+    const wt = agent.worktree.replace(/\\/g, "/");
+    expect(settings.sandbox.filesystem.denyWrite).toEqual(
+      [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex"].map((f) => `${wt}/${f}`),
+    );
+    // Every tool setting Stet writes is among them (the .codex folder holds config.toml).
+    expect(Object.keys(written.toolConfigs).length).toBeGreaterThan(2);
+    for (const f of Object.keys(written.toolConfigs))
+      expect(settings.sandbox.filesystem.denyWrite.some((p: string) => `${wt}/${f}` === p || `${wt}/${f}`.startsWith(`${p}/`))).toBe(true);
+    // The edit tools are denied them too.
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit(/.mcp.json)", "Edit(/.claude/**)", "Edit(/.codex/**)"]));
+  });
 });
 
 describe("agent-controlled git hooks (Codex review 2026-09, F1)", () => {

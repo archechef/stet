@@ -134,10 +134,21 @@ function claudeSettings(ctx: WorkspaceContext): object {
   // writable: the repository config, hooks, objects, refs and Stet's store stay read-only, so
   // the agent cannot plant commands that run outside the sandbox. Stet itself commits for the
   // agent (stet_submit), from outside the sandbox.
+  //
+  // The tool settings below start programs outside the sandbox at the next session: commands in
+  // the sandbox may not write them. Claude Code protects `.mcp.json` and its `.claude` settings
+  // files this way by default and Codex its `.codex` folder; said here too, so the protection
+  // doesn't rest on a default (release readiness, point 3).
   if ((ctx.platform ?? process.platform) !== "win32") {
-    settings.sandbox = { enabled: true, filesystem: { allowWrite: [fwd(gitDir)] } };
+    settings.sandbox = { enabled: true, filesystem: { allowWrite: [fwd(gitDir)], denyWrite: protectedToolPaths(ctx.agent.worktree) } };
   }
   return settings;
+}
+
+/** The workspace's tool settings (absolute paths), which sandboxed commands may not write. */
+export function protectedToolPaths(worktree: string): string[] {
+  const root = fwd(worktree).replace(/\/+$/, "");
+  return [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex"].map((f) => `${root}/${f}`);
 }
 
 function mcpServer(ctx: WorkspaceContext) {

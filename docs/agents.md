@@ -43,7 +43,7 @@ The rules, the tool configuration and the guardrails are rewritten after every s
 |---|---|---|
 | **Claude desktop app** (Code tab) | Choose the workspace folder as the session's folder ([step by step](vscode.md#claude-code-in-the-desktop-app)). | Live-tested. Claude asks once to trust the folder; the tools need no approval. |
 | **Claude Code** (CLI or IDE extension) | `cd` into the workspace and start `claude`, or open the folder in VS Code with the Claude Code extension. | Same configuration as the desktop app. Covered by automated tests; a live run is still to do ([live-tests.md](live-tests.md) §B). |
-| **Codex** (CLI, app or IDE extension) | Open the workspace folder in Codex. | Codex may ask you to trust the folder so the project configuration applies. Covered by automated tests; a live run is still to do (§C). |
+| **Codex** (CLI, app or IDE extension) | Open the workspace folder in Codex, and trust it when asked: Codex loads the workspace's `.codex/config.toml` (the Stet tools, `workspace-write`) only for a trusted folder. | Review workflow live-tested with the Codex CLI on Linux (2026-12-02). Codex asks before each Stet tool unless you allow it. Its own `git add` fails in the workspace (the index is read-only there); that's expected, as Stet commits when the agent submits. The guardrail checks are still to do ([live-tests.md](live-tests.md) §C). |
 | **Other agents** | Anything that edits files and can run a command. | The agent submits with `stet submit -t "<title>" -m "<rationale>"` in the workspace and reads feedback with `stet feedback` ([cli.md](cli.md) §5). |
 
 **Optional:** `stet setup claude` / `stet setup codex` registers the Stet tools for all folders. This isn't needed, because each workspace carries its own configuration.
