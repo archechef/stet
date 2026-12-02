@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.1 — 2026-12-02
 
 Fixes:
 - **Jujutsu: an agent's workspace keeps working when jj rewrites its commits.** Rewording, squashing into or rebasing a change of yours below an agent's work makes jj rewrite the agent's commits too, move its branch and leave its workspace detached at the old commits; submit, sync and archive then refused the workspace ("not a Stet agent workspace"). Stet now moves the workspace onto the rewritten commits, keeping the agent's uncommitted edits, and moves its own records with them, so the next submit proposes only what is new. Where an edit of the agent's is in a file the rewrite changes, or jj left a conflict, the workspace is left as it is and Stet says why; `stet doctor` explains a workspace jj detached.
