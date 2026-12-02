@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.0 — 2026-12-02
 
 New:
 - **Jujutsu:** projects that use jj on top of git (a `.jj` folder next to `.git`) work. Accepting needs your working copy on top of the main bookmark or your own commits after it, where it needed the branch checked out (jj leaves git's HEAD detached); agents see those commits too. Stet commits with `jj commit`, keeping your working copy's description, where a git commit left your change behind as a second head. Agents can't run `jj` in their workspaces. `stet doctor` says how to keep agents' branches out of `jj log`. See "Jujutsu" in the user guides.
