@@ -28,6 +28,7 @@ import {
   moveTo,
   parsePartId,
 } from "../model.js";
+import { pathExists } from "../paths.js";
 import type { AcceptResult, Stet, UndoResult } from "../service.js";
 import { detectEol, isSafeRepoPath, oneLine, sha256, toLf } from "../text.js";
 import { now, requirePending } from "./common.js";
@@ -260,8 +261,21 @@ export class Decisions {
 
   /** Accept the pending items of a group (G3) or of one part (G3.2). */
   async acceptGroup(groupId: string, opts: { commit?: boolean; confirmEffects?: boolean } = {}): Promise<AcceptResult> {
-    const { pending } = await this.groupTarget(groupId);
+    const { group, part, pending } = await this.groupTarget(groupId);
     if (!pending.length) throw new StetError(`${groupId.toUpperCase()} has no pending items.`);
+    // Accept all of a linked group is off while a part of it is stale (spec §6.4.6): it accepted
+    // the rest, a reference to a label that never comes among it (bug hunt v0.22.1, P1).
+    if (group.kind === "linked" && !part) {
+      const stale: string[] = [];
+      for (const i of group.items) if ((await this.stet.store.getItem(i))?.status === "stale") stale.push(i);
+      if (stale.length)
+        throw new StetError(
+          `${group.id} is a linked group with ${stale.join(", ")} gone stale, so it can't be accepted as a whole. ` +
+            (group.parts?.length
+              ? `Accept the parts that stand on their own one by one (${group.id}.1…), or reject the group.`
+              : "Reject it, or ask the agent to propose it again (sync)."),
+        );
+    }
     return this.accept(pending, opts);
   }
 
@@ -306,6 +320,32 @@ export class Decisions {
       const strict = [...items, ...missing].some((m) => !!this.stet.profile(cfg, m.file).references?.strict);
       warnings.push(
         `Accepted without linked items ${missing.map((m) => m.id).join(", ")}; the group is now broken${strict ? ", and the document may not compile until they are accepted too" : ""}.`,
+      );
+    }
+    // A linked unit with a part gone stale (another accept changed its text): accepting the rest
+    // writes a reference to a label that will never come, and the warning came after the write
+    // (bug hunt v0.22.1, P1). Refused like an incomplete unit, unless overridden explicitly.
+    const staleParts = new Map<string, Item>();
+    for (const it of items)
+      for (const gid of it.groups) {
+        const g = look.group(gid);
+        if (g?.kind !== "linked") continue;
+        for (const m of linkedUnit(g, it.id)) {
+          const mi = look.item(m);
+          if (mi?.status === "stale" && !items.includes(mi)) staleParts.set(mi.id, mi);
+        }
+      }
+    if (staleParts.size) {
+      const stale = [...staleParts.values()].sort((a, b) => compareItemIds(a.id, b.id));
+      if (!opts.overrideLinked)
+        throw new StetError(
+          `${items.map((i) => i.id).join(", ")} ${items.length > 1 ? "are" : "is"} linked with ${stale.map((m) => m.id).join(", ")}, which went stale: ` +
+            `accepting ${items.length > 1 ? "them" : "it"} without ${stale.length > 1 ? "them" : "it"} can break the document. ` +
+            `Reject the linked changes, or ask the agent to propose them again (sync); or override explicitly.`,
+        );
+      const strict = [...items, ...stale].some((m) => !!this.stet.profile(cfg, m.file).references?.strict);
+      warnings.push(
+        `Accepted without linked items ${stale.map((m) => m.id).join(", ")}, which went stale; the group is broken${strict ? ", and the document may not compile" : ""}.`,
       );
     }
     // The reviewer's drafts (from a file's review document), unless this accept gives other text.
@@ -388,15 +428,20 @@ export class Decisions {
       const staleBy = new Map<string, string[]>();
       const acceptedIds = new Set(items.map((i) => i.id));
       // Read only (not copied): copying 1,200 records took longer than deciding. Those made stale are copied below.
-      const others = (await this.stet.store.itemsReadOnly()).filter((i) => isLive(i.status) && !acceptedIds.has(i.id) && files.has(i.file));
+      // A rename's old name counts too: two agents renaming one file to different names left the
+      // second rename pending after the first took the file away (bug hunt v0.22.1).
+      const others = (await this.stet.store.itemsReadOnly()).filter(
+        (i) => isLive(i.status) && !acceptedIds.has(i.id) && (files.has(i.file) || (i.oldFile !== undefined && files.has(i.oldFile))),
+      );
       const spans = new Map(
         (await locate(others as Item[], view, { refText: this.stet.refText, neighbours: this.stet.neighbours })).located.map((l) => [l.item.id, l.span]),
       );
       for (const o of others) {
         const span = spans.get(o.id);
+        const ends = (i: { file: string; oldFile?: string }) => [i.file, ...(i.oldFile !== undefined ? [i.oldFile] : [])];
         const hits = res.applied.filter(
           (a) =>
-            (a.item.file === o.file || a.item.oldFile === o.file) &&
+            ends(a.item).some((f) => ends(o).includes(f)) &&
             (o.kind !== "modify" || a.item.kind !== "modify" || a.item.file !== o.file || (span && conflicts(span, a.span))),
         );
         if (hits.length) {
@@ -410,12 +455,19 @@ export class Decisions {
       // What HEAD holds now, to tell later when the user has committed these files (ensureBase).
       const head = await this.stet.mainHead(cfg);
       const headBlobs = await this.stet.repo.blobIds(head, [...new Set(res.applied.map((a) => a.item.file))]);
+      const decision = randomUUID();
       await this.stet.writeWorking(
         res.changes,
-        res.applied.map((a) => ({ id: a.item.id, appliedText: appliedText(a), edited: editedOf(a) })),
+        res.applied.map((a) => ({
+          id: a.item.id,
+          appliedText: appliedText(a),
+          edited: editedOf(a),
+          decision,
+          headBlob: headBlobs.get(a.item.file) ?? null,
+        })),
+        { modes: await this.stet.renameModes(res.applied.map((a) => a.item)) },
       );
 
-      const decision = randomUUID();
       for (const a of res.applied) {
         const edited = editedOf(a);
         this.stet.setStatus(a.item, "accepted", "user", undefined, { decision });
@@ -545,12 +597,18 @@ export class Decisions {
       const lines = [...paths.map((p) => `0 ${zero}\t${p}`), ...before];
       await repo.run(["update-index", "-z", "--index-info"], { input: lines.join("\0") + "\0" });
     };
-    await repo.run(["add", "-A", "--", ...paths]);
-    if ((await repo.runRaw(["diff", "--cached", "--quiet", "HEAD", "--", ...paths])).code === 0) {
+    // A path in neither the folder, the index nor HEAD (a rename whose old name's removal was
+    // committed already) is left out: git refuses a path that matches nothing (bug hunt v0.22.1).
+    const known = new Set(before.map((l) => l.slice(l.indexOf("\t") + 1)));
+    const headHas = new Set((await repo.tryRun(["ls-tree", "-z", "--name-only", "HEAD", "--", ...paths]))?.split("\0").filter(Boolean) ?? []);
+    const staged: string[] = [];
+    for (const p of paths) if (known.has(p) || headHas.has(p) || (await pathExists(join(this.stet.mainPath, p)))) staged.push(p);
+    if (staged.length) await repo.run(["add", "-A", "--", ...staged]);
+    if (!staged.length || (await repo.runRaw(["diff", "--cached", "--quiet", "HEAD", "--", ...staged])).code === 0) {
       await restoreIndex();
       return null; // nothing to commit: the files are as in HEAD
     }
-    const r = await repo.runRaw(["commit", "-q", "--only", "-m", `${msg.subject}\n\n${body}`, "--", ...paths]);
+    const r = await repo.runRaw(["commit", "-q", "--only", "-m", `${msg.subject}\n\n${body}`, "--", ...staged]);
     if (r.code !== 0) {
       await restoreIndex();
       const why = (r.stderr.trim() || r.stdout.toString("utf8").trim()).split("\n").slice(-5).join("\n");
@@ -641,6 +699,9 @@ export class Decisions {
   async undoMany(ids: string[], opts: { decisions?: Record<string, string> } = {}): Promise<UndoResult> {
     return this.stet.store.withLock(async () => {
       await this.stet.recoverInterrupted();
+      // Commits made outside Stet since are noticed first: an accept you committed yourself was
+      // undone in the working copy, the commit keeping the change (bug hunt v0.22.1, P1).
+      if ((await this.stet.requireItems([...new Set(ids)])).some((i) => i.status === "accepted")) await this.stet.baseOps.ensureBase();
       const want = opts.decisions;
       const items = (await this.stet.requireItems([...new Set(ids)])).filter((it) => !want?.[it.id] || it.history.at(-1)?.decision === want[it.id]);
       if (!items.length) return { reopened: [], restored: [] };
@@ -762,7 +823,7 @@ export class Decisions {
     await this.stet.writeWorking(
       res.changes,
       unit.map((i) => ({ id: i.id, appliedText: "", edited: false })),
-      { undo: true },
+      { undo: true, modes: await this.stet.renameModes(inverse) },
     );
     for (const it of unit) await this.reopen(it, "accept undone", "accepted");
     await rm(this.stet.journalPath, { force: true });

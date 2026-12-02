@@ -58,6 +58,23 @@ export const LARGE_SUBMIT = { items: 1000, files: 200 };
 export class Submission {
   constructor(private readonly stet: Stet) {}
 
+  /** Files whose executable bit `to` changes from `from` (made executable, or no longer), described. */
+  private async modeChanges(from: string, to: string): Promise<string[]> {
+    const out = await this.stet.repo.tryRun(["diff-tree", "-r", "-z", "--no-renames", from, to]);
+    if (!out) return [];
+    const parts = out.split("\0");
+    const found: string[] = [];
+    for (let k = 0; k + 1 < parts.length; k += 2) {
+      const m = /^:(\d{6}) (\d{6}) \S+ \S+ (\S)/.exec(parts[k]!);
+      if (!m) continue;
+      const [, a, b, st] = m;
+      const path = parts[k + 1]!;
+      if (st === "A" && b === "100755") found.push(`${path} added as executable`);
+      else if (st === "M" && a !== b && (a === "100755" || b === "100755")) found.push(`${path} ${b === "100755" ? "made" : "no longer"} executable`);
+    }
+    return found;
+  }
+
   private async candidatesFor(cfg: StetConfig, base: string, tip: string, touched: Set<string>): Promise<Candidate[]> {
     const out: Candidate[] = [];
     const changes = await this.stet.diffNames(base, tip);
@@ -343,7 +360,12 @@ export class Submission {
     }
 
     if (!fresh.length && !result.withdrawn.length) {
-      result.warnings.push("Nothing new to submit.");
+      const modes = await this.modeChanges(agent.lastTip, tip);
+      result.warnings.push(
+        modes.length
+          ? `Nothing new to submit: file permissions aren't proposed, only contents (${modes.join("; ")}). Ask the reviewer in a note if one should change.`
+          : "Nothing new to submit.",
+      );
       return;
     }
 
@@ -586,10 +608,22 @@ export class Submission {
       items: created.map((i) => i.id),
       groups: groups.map((g) => g.id),
     };
+    // Permissions aren't proposed (Stet proposes contents): said to the agent and the reviewer,
+    // where a file made executable, or only its mode changed, gave no word (bug hunt v0.22.1).
+    const modes = await this.modeChanges(agent.lastTip, tip);
+    if (modes.length) {
+      const note = `File permissions aren't proposed, only contents: ${modes.join("; ")}. Set them yourself if wanted (chmod).`;
+      result.warnings.push(note);
+      changeset.stetNote = changeset.stetNote ? `${changeset.stetNote} ${note}` : note;
+    }
     for (const it of created) await rec.putItem(it);
-    await rec.flush();
-    await this.stet.store.putChangeset(changeset);
-    await this.stet.store.appendEvent({ type: "items_submitted", agent: agent.id, items: created.map((i) => i.id), data: { changeset: changeset.id } });
+    // The changes, their round, the agent's new tip and the event, in one step (bug hunt v0.22.1, P1).
+    agent.lastTip = tip;
+    await rec.flush({
+      changesets: [changeset],
+      agents: [agent],
+      events: [{ type: "items_submitted", agent: agent.id, items: created.map((i) => i.id), data: { changeset: changeset.id } }],
+    });
     for (const id of result.repeats) {
       const it = byId.get(id)!;
       await this.stet.store.appendEvent({

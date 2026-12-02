@@ -114,8 +114,11 @@ export class Drafts {
   /**
    * The reviewer's wording for a pending change, without accepting it (accepting later uses it).
    * The agent's own text drops the wording. Returns whether anything changed.
+   *
+   * `expected`: the wording the editor started from. When it changed since (saved in another
+   * view), nothing is saved: an older editor's save replaced the newer wording (bug hunt v0.22.1).
    */
-  async setDraft(id: string, text: string): Promise<boolean> {
+  async setDraft(id: string, text: string, expected?: string): Promise<boolean> {
     return this.stet.store.withLock(async () => {
       const it = await this.stet.store.getItem(id.toUpperCase());
       if (!it) throw notFound(`Unknown change '${id}'.`);
@@ -123,6 +126,11 @@ export class Drafts {
       if (!isLive(it.status)) throw new StetError(`${it.id} is ${it.status} already; there is no wording to change.`);
       const lf = toLf(text);
       if (lf === (it.draft ?? it.newText)) return false;
+      if (expected !== undefined && toLf(expected) !== (it.draft ?? it.newText))
+        throw new StetError(
+          `Your wording for ${it.id} changed in another view since this editor opened it; nothing was saved. ` +
+            "Copy your text, close this editor and open the change again.",
+        );
       if (lf === it.newText) delete it.draft;
       else it.draft = lf;
       await this.stet.store.putItem(it);

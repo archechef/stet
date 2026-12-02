@@ -37,6 +37,11 @@ export interface ApplyOptions {
   overrides?: Map<string, string>;
   /** Changes accepted from the item's base, to locate it when they changed its surroundings. */
   neighbours?(item: Item): Promise<Neighbour[]>;
+  /**
+   * A rename found with one of its ends done already (one path of it committed) is finished: the
+   * other end is done. For the review base, which holds what is accepted but not yet committed.
+   */
+  completeRenames?: boolean;
 }
 
 /** Locate every item in `view`. Items that can't be located are reported as failed. */
@@ -121,6 +126,16 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
       // A renamed binary: the source must be unchanged and the destination free; the source goes away.
       const src = item.oldFile ?? item.file;
       const cur = changes.has(src) ? undefined : await view.blobId(src);
+      if (opts.completeRenames && item.oldFile && item.newBlob) {
+        const dst = changes.has(item.file) ? undefined : await view.blobId(item.file);
+        const half = (cur === item.oldBlob && dst === item.newBlob) || (cur === null && dst === null);
+        if (half) {
+          changes.set(item.oldFile, null);
+          changes.set(item.file, { blob: item.newBlob });
+          applied.push({ item, span: { start: 0, end: 0 }, text: "" });
+          continue;
+        }
+      }
       if (cur !== (item.oldBlob ?? null)) fail(`${src} changed since the proposal was made`);
       else if (item.oldFile && (await exists(item.file))) fail(`${item.file} already exists`);
       else {
@@ -141,6 +156,18 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
     }
     const src = item.kind === "rename-file" ? item.oldFile! : item.file;
     const cur = await current(src);
+    if (opts.completeRenames && item.kind === "rename-file") {
+      const text = textOf(item);
+      const dst = await current(item.file);
+      const dstText = dst && "text" in dst ? dst.text : null;
+      const srcOpen = !!cur && "text" in cur && cur.text === item.oldText;
+      if ((srcOpen && dstText === text) || (!cur && !dst)) {
+        changes.set(src, null);
+        changes.set(item.file, { text, eol: dst && "text" in dst ? dst.eol : cur && "text" in cur ? cur.eol : "lf" });
+        applied.push({ item, span: { start: 0, end: 0 }, text });
+        continue;
+      }
+    }
     if (!cur || !("text" in cur) || cur.text !== item.oldText) {
       fail(`${src} changed since the proposal was made`);
       continue;

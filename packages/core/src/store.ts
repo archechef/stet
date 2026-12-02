@@ -80,6 +80,18 @@ async function readJson<T>(path: string): Promise<T | null> {
 
 const lockContext = new AsyncLocalStorage<Store>();
 
+/** Records written together by `Store.writeBatch`. */
+export interface RecordBatch {
+  deleteGroups?: string[];
+  groups?: Group[];
+  items?: Item[];
+  changesets?: Changeset[];
+  agents?: Agent[];
+  events?: NewEvent[];
+}
+const BATCH_FILE = "batch.json";
+type BatchJournal = RecordBatch & { eventsFrom: number };
+
 /** The file in the store's folder rewritten after records change (see `Store.signalChange`). */
 export const CHANGED_FILE = "changed";
 
@@ -243,7 +255,10 @@ export class Store {
     this.wrote = false;
     try {
       await this.requireKnownFormat();
-      return await lockContext.run(this, fn);
+      return await lockContext.run(this, async () => {
+        await this.finishBatch();
+        return fn();
+      });
     } finally {
       // One signal per operation that changed records, while the lock is still held.
       if (this.wrote) await this.signalChange();
@@ -548,6 +563,55 @@ export class Store {
     this.cached("groups")?.delete(id);
     this.wrote = true;
   };
+
+  /**
+   * Write records of one operation as one step: a record of all of them is written first, then
+   * each; an interruption is finished by the next operation (`finishBatch`). A submit cut off
+   * between its records left a change without its round, and a retry made a second round for
+   * the rest (bug hunt v0.22.1, P1).
+   */
+  async writeBatch(b: RecordBatch): Promise<void> {
+    await this.fence("writing records");
+    const journal: BatchJournal = { ...b, eventsFrom: (await this.state()).nextEvent };
+    await writeJsonAtomic(join(this.root, BATCH_FILE), journal);
+    await this.applyBatch(journal);
+    await rm(join(this.root, BATCH_FILE), { force: true });
+  }
+
+  /** Finish a batch an interrupted operation left (see `writeBatch`); its events are added once. */
+  private async finishBatch(): Promise<void> {
+    let j: BatchJournal;
+    try {
+      j = JSON.parse(await readFile(join(this.root, BATCH_FILE), "utf8"));
+    } catch (e: any) {
+      if (e.code === "ENOENT") return;
+      throw new StetError(
+        `An operation was interrupted, and Stet can't read its record (${join(this.root, BATCH_FILE)}: ${e.message}), so it can't finish it. ` +
+          "Run `stet doctor`; deleting that file leaves the operation half done.",
+      );
+    }
+    await this.applyBatch(j);
+    await rm(join(this.root, BATCH_FILE), { force: true });
+  }
+
+  private async applyBatch(j: BatchJournal): Promise<void> {
+    for (const id of j.deleteGroups ?? []) await this.deleteGroup(id);
+    for (const g of j.groups ?? []) await this.putGroup(g);
+    for (const it of j.items ?? []) await this.putItem(it);
+    for (const c of j.changesets ?? []) await this.putChangeset(c);
+    for (const a of j.agents ?? []) await this.putAgent(a);
+    const have = new Set((await this.events(j.eventsFrom - 1)).map((e) => e.seq));
+    for (const [k, e] of (j.events ?? []).entries()) {
+      const seq = j.eventsFrom + k;
+      if (have.has(seq)) continue;
+      const s = await this.state();
+      // Appended with the number it was given, so a retry can tell it was.
+      if (s.nextEvent > seq) {
+        await appendFile(join(this.root, "events.jsonl"), JSON.stringify({ seq, at: new Date().toISOString(), ...e }) + "\n", "utf8");
+        this.wrote = true;
+      } else await this.appendEvent(e);
+    }
+  }
 
   /** Append an event. */
   async appendEvent(e: NewEvent): Promise<StetEvent> {

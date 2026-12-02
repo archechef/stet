@@ -1,19 +1,45 @@
 name: CI
 
 on:
+  # Branches only: a tag's commit was tested when its branch was pushed, and the release workflow
+  # tests it again. Pushing a branch and its tag ran this twice, and the second run's macOS jobs
+  # waited for runners until they were cancelled.
   push:
+    branches: ["**"]
   pull_request:
 
 jobs:
   # Full build and tests. The test runner (vitest 5) needs Node.js 22.12 or newer.
+  # On Windows, where starting git is slow (most tests run it), every test file still runs, split
+  # over three jobs (`--shard`): 13–25 minutes in one job.
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.node }}${{ matrix.os == 'windows-latest' && format(', {0}/3', matrix.shard) || '' }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [22, 24, 26]
+        shard: [1, 2, 3]
+        exclude:
+          - { os: ubuntu-latest, shard: 2 }
+          - { os: ubuntu-latest, shard: 3 }
+          - { os: macos-latest, shard: 2 }
+          - { os: macos-latest, shard: 3 }
     runs-on: ${{ matrix.os }}
+    # A hung run fails here, saying so, instead of holding a runner for hours.
+    timeout-minutes: 30
+    env:
+      SHARDS: ${{ matrix.os == 'windows-latest' && 3 || 1 }}
     steps:
+      # Real-time scanning of every file git and the tests write made Windows several times
+      # slower; the runner is thrown away after the job. Best effort: never fails the job.
+      - name: Windows Defender off for this runner
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -23,8 +49,9 @@ jobs:
         shell: bash
       - run: npm ci
       - run: npm run build
-      - run: npm test
+      - run: npm test -- --shard=${{ matrix.shard }}/${{ env.SHARDS }}
       - name: CLI smoke test
+        if: matrix.shard == 1
         shell: bash
         run: |
           node packages/cli/dist/index.js --help

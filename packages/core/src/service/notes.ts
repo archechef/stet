@@ -31,7 +31,16 @@ export class Notes {
       let { start, end } = where;
       if (start === undefined || end === undefined) {
         const from = where.fromLine ?? 1;
-        const to = Math.max(from, where.toLine ?? from);
+        // Lines that aren't in the file, or the wrong way round, are refused: a note on lines
+        // 990–991 of a three-line file was put at its end (bug hunt v0.22.1). A `toLine` of
+        // MAX_SAFE_INTEGER means "to the end".
+        const lines = text.length ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 1;
+        const toEnd = where.toLine === Number.MAX_SAFE_INTEGER;
+        const last = toEnd ? lines : (where.toLine ?? from);
+        if (!Number.isInteger(from) || !Number.isInteger(last) || from < 1 || last < from)
+          throw new StetError(`Lines ${from}–${where.toLine ?? from} aren't a passage: give the first line, then a later or the same one.`);
+        if (last > lines) throw new StetError(`${file} has ${lines} line${lines === 1 ? "" : "s"}: line ${last} isn't in it (it changed since?).`);
+        const to = last;
         ({ start, end } = lineRange(text, from, to));
         if (end > start && text[end - 1] === "\n") end--;
       }

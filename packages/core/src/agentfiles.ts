@@ -8,14 +8,16 @@
  * Filters, hooks, submodules and signing are switched off, since the agent chooses the files and
  * `.gitattributes` that git reads.
  */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StetError } from "./errors.js";
 import { filterOverrides, gitRaw, Repo, STET_IDENTITY, untrustedWorktreeConfig } from "./git.js";
 import { usesJj } from "./jj.js";
 import type { Agent } from "./model.js";
-import { replaceFile } from "./safefs.js";
+import { pathExists } from "./paths.js";
+import { inspect, replaceFile, writeInside } from "./safefs.js";
+import { isBinary, isSafeRepoPath } from "./text.js";
 import { WORKSPACE_EXCLUDES } from "./workspace.js";
 import { verifyAgentWorktree } from "./worktree.js";
 
@@ -38,9 +40,10 @@ export class AgentFiles {
       if (!head.startsWith("ref:") && (await usesJj(main.cwd)))
         throw new StetError(
           `The agent workspace is detached from its branch '${agent.branch}': Jujutsu rewrote its commits, and Stet couldn't move ` +
-            `the workspace onto the rewritten ones (an edit of the agent's in a file they change, or a jj conflict in them). ` +
-            `Commit or undo that edit in the workspace, or resolve the conflict with jj, then try again; ` +
-            `or switch it back yourself: git -C "${agent.worktree}" switch ${agent.branch}`,
+            `the workspace onto the rewritten ones without losing work (an edit or a staged version in a file they change, an untracked file ` +
+            `in their way, or a jj conflict in them). Keep a copy of that work outside the workspace, put the files back as they are ` +
+            `committed (git -C "${agent.worktree}" restore --staged --worktree .), and try again: Stet then moves the workspace, ` +
+            `and the agent makes its edit again from the copy. Or resolve the jj conflict first.`,
         );
       throw new StetError(
         `The agent workspace is not on its branch '${agent.branch}' (${head.replace(/^ref: refs\/heads\//, "") || "detached"}). Switch it back first.`,
@@ -71,26 +74,91 @@ export class AgentFiles {
   /**
    * A workspace left detached at `from` moved to its branch at `to` and put back on it, its
    * uncommitted edits kept: after Jujutsu rewrote the agent's commits (see
-   * `Agents.followJjRewrite`). Refused, with nothing changed, where `git checkout` refuses: an
-   * edit of the agent's in a file that differs between the two, or an untracked file `to` adds.
+   * `Agents.followJjRewrite`). A file both the agent and the rewrite changed is merged, as
+   * `git merge-file` does. Refused, with nothing changed, where that merge conflicts, a file the
+   * agent edited is added or deleted by the rewrite, an untracked file is in the way, or a
+   * version is only staged (see `movePlan`).
    */
   static async moveDetached(main: Repo, commonDir: string, agent: Agent, from: string, to: string): Promise<boolean> {
-    const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
-    const ref = `refs/heads/${agent.branch}`;
-    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
-    if (head !== from || (await main.revParse(ref)) !== to) return false;
-    const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
-    const files = new AgentFiles(main, commonDir, agent, gitDir, config);
-    const moved = await files.withIndex(async (git, env, index) => {
+    const files = await AgentFiles.detachedAt(main, commonDir, agent, from, to);
+    const plan = files && (await files.movePlan(from, to));
+    if (!files || !plan) return false;
+    await files.withIndex(async (git, env, index) => {
+      await git.run(["read-tree", to], { env });
+      if (plan.write.length) await git.run(["checkout-index", "-f", "--", ...plan.write], { env });
+      for (const f of plan.remove) {
+        const t = await inspect(agent.worktree, f);
+        if (t.exists) await rm(t.path, { force: true });
+      }
+      for (const [f, text] of plan.merged) await writeInside(agent.worktree, f, text);
+      await git.tryRun(["update-index", "-q", "--refresh"], { env });
+      await files.publishIndex(index);
+    });
+    await replaceFile(join(files.gitDir, "HEAD"), `ref: refs/heads/${agent.branch}\n`);
+    return true;
+  }
+
+  /** Whether `moveDetached` would move the workspace (without moving it). For a migration to check before it records anything. */
+  static async canMoveDetached(main: Repo, commonDir: string, agent: Agent, from: string, to: string): Promise<boolean> {
+    const files = await AgentFiles.detachedAt(main, commonDir, agent, from, to);
+    return !!files && !!(await files.movePlan(from, to));
+  }
+
+  /**
+   * How the workspace's files go from `from` to `to`: the files to write as `to` has them, to
+   * remove, and the merged text of those the agent edited too; null when that can't be done
+   * without losing something.
+   */
+  private async movePlan(from: string, to: string): Promise<{ write: string[]; remove: string[]; merged: Map<string, Buffer> } | null> {
+    return this.withIndex(async (git, env) => {
       await git.run(["read-tree", from], { env });
       await git.tryRun(["update-index", "-q", "--refresh"], { env });
-      // A two-tree merge: files that differ are rewritten, and an edited one among them refuses it.
-      if ((await git.tryRun(["read-tree", "-m", "-u", from, to], { env })) === null) return false;
-      await files.publishIndex(index);
-      return true;
+      const edited = new Set((await git.run(["diff-files", "--name-only", "-z"], { env })).split("\0").filter(Boolean));
+      const raw = (await git.run(["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to], { env })).split("\0");
+      const plan = { write: [] as string[], remove: [] as string[], merged: new Map<string, Buffer>() };
+      for (let k = 0; k + 1 < raw.length; k += 2) {
+        const [status, f] = [raw[k]!, raw[k + 1]!];
+        if (!isSafeRepoPath(f)) return null;
+        if (edited.has(f)) {
+          if (status !== "M") return null;
+          const merged = await this.mergeFile(f, from, to);
+          if (merged === null) return null;
+          plan.merged.set(f, merged);
+        } else if (status === "D") plan.remove.push(f);
+        else {
+          // An untracked file where `to` adds one: git would overwrite it.
+          if (status === "A" && (await pathExists(join(this.agent.worktree, f)))) return null;
+          plan.write.push(f);
+        }
+      }
+      return plan;
     });
-    if (moved) await replaceFile(join(gitDir, "HEAD"), `ref: ${ref}\n`);
-    return moved;
+  }
+
+  /** The agent's version of `f` with the change from `from` to `to` merged in; null on a conflict or a file that isn't text. */
+  private async mergeFile(f: string, from: string, to: string): Promise<Buffer | null> {
+    const [base, theirs] = [await this.main.readBlob(from, f), await this.main.readBlob(to, f)];
+    const ours = await readFile(join(this.agent.worktree, f)).catch(() => null);
+    if (!base || !theirs || !ours || [base, theirs, ours].some((b) => isBinary(b))) return null;
+    const dir = await mkdtemp(join(tmpdir(), "stet-merge-"));
+    try {
+      const [o, b, t] = [join(dir, "ours"), join(dir, "base"), join(dir, "theirs")];
+      await Promise.all([writeFile(o, ours), writeFile(b, base), writeFile(t, theirs)]);
+      const r = await gitRaw(["merge-file", "-p", "-q", o, b, t], { cwd: dir, allowFail: true });
+      return r.code === 0 ? r.stdout : null;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** The workspace's files, when it is detached at `from` with its branch at `to` and nothing only staged there; else null. */
+  private static async detachedAt(main: Repo, commonDir: string, agent: Agent, from: string, to: string): Promise<AgentFiles | null> {
+    const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
+    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    if (head !== from || (await main.revParse(`refs/heads/${agent.branch}`)) !== to) return null;
+    const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
+    const files = new AgentFiles(main, commonDir, agent, gitDir, config);
+    return (await files.stagedOnly(from)).length ? null : files;
   }
 
   get branchRef(): string {
@@ -137,12 +205,43 @@ export class AgentFiles {
   /** Paths the agent changed but did not submit yet. */
   async uncommitted(): Promise<string[]> {
     const tip = await this.tip();
-    return this.withIndex(async (git, env) => (await this.stage(git, env, tip)).changed);
+    const changed = await this.withIndex(async (git, env) => (await this.stage(git, env, tip)).changed);
+    const staged = (await this.stagedOnly(tip)).filter((f) => !changed.includes(f));
+    return [...changed, ...staged.map((f) => `${f} (staged version)`)];
+  }
+
+  /**
+   * Files the agent staged (`git add`) in a version that is neither its branch's nor the file's:
+   * Stet works from the files and gives the workspace a new index, which lost that version, and
+   * archiving deleted it (bug hunt v0.22.1, P1). Read from a copy of the workspace's own index.
+   */
+  async stagedOnly(rev?: string): Promise<string[]> {
+    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    if (!own) return [];
+    const base = rev ?? (await this.tip());
+    return this.withIndex(async (git, env, index) => {
+      await writeFile(index, own);
+      const cached = await git.tryRun(["diff-index", "--cached", "--name-only", "-z", base], { env });
+      if (cached === null)
+        throw new StetError(`Stet can't read the git index of the agent workspace ${this.agent.worktree}, so it can't tell what is staged there.`);
+      const staged = cached.split("\0").filter(Boolean);
+      if (!staged.length) return [];
+      await git.tryRun(["update-index", "-q", "--refresh"], { env });
+      const differ = new Set((await git.run(["diff-files", "--name-only", "-z"], { env })).split("\0").filter(Boolean));
+      return staged.filter((f) => differ.has(f));
+    });
   }
 
   /** Commit everything the agent changed onto its branch; returns the new tip (or the old one if nothing changed). */
   async commitAll(message: string): Promise<string> {
     const tip = await this.tip();
+    const staged = await this.stagedOnly(tip);
+    if (staged.length)
+      throw new StetError(
+        `${staged.join(", ")} ${staged.length > 1 ? "have" : "has"} a staged version (git add) that differs from the file, and Stet submits files as they are: ` +
+          `submitting would lose that version. Keep the one you want: stage the file as it is (git add), or unstage it (git restore --staged); ` +
+          `to keep both, save the staged one first (git show :${staged[0]} > ${staged[0]}.staged).`,
+      );
     return this.withIndex(async (git, env, index) => {
       const { tree, changed } = await this.stage(git, env, tip);
       if (!changed.length) return tip;

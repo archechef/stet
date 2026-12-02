@@ -28,8 +28,17 @@ if (sub === "view") {
 else if (sub === "download") {
   if (process.env.FAKE_GH_DOWNLOAD_FAILS) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   fs.copyFileSync(path.join(rel, arg("--pattern")), path.join(arg("--dir"), arg("--pattern")));
-} else if (sub === "upload") fs.copyFileSync(rest[0], path.join(rel, path.basename(rest[0])));
-else if (sub === "edit") save({ ...s, draft: false });
+} else if (sub === "upload") {
+  // FAKE_GH_FAIL_UPLOAD=n: the run's n-th upload fails, as a dropped connection would.
+  const n = Number(process.env.FAKE_GH_FAIL_UPLOAD ?? 0);
+  const done = (s.uploads ?? 0) + 1;
+  save({ ...s, uploads: done });
+  if (n && done === n) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  fs.copyFileSync(rest[0], path.join(rel, path.basename(rest[0])));
+} else if (sub === "edit") {
+  if (process.env.FAKE_GH_FAIL_EDIT) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  save({ ...s, draft: false });
+}
 `;
 
 const dirs: string[] = [];
@@ -80,6 +89,39 @@ describe("the GitHub release script", () => {
     const r = w.run(w.build("b", FILES));
     expect(r.status, r.stderr).toBe(0);
     expect(w.published()).toEqual(Object.keys(FILES).sort());
+  });
+
+  it("leaves a release stopped during an upload a draft, and completes it on retry with the same bytes, checksums last", () => {
+    const w = world();
+    const files = w.build("a", FILES);
+    const r = w.run(files, { FAKE_GH_FAIL_UPLOAD: "2" });
+    expect(r.status).not.toBe(0);
+    expect(w.state().draft).toBe(true);
+    expect(w.published()).toEqual(["stet-1.2.3.mjs"]);
+    const again = w.run(files);
+    expect(again.status, again.stderr).toBe(0);
+    expect(w.state().draft).toBe(false);
+    expect(w.published()).toEqual(Object.keys(FILES).sort());
+    for (const [f, c] of Object.entries(FILES)) expect(w.asset(f)).toBe(c);
+    expect(
+      w
+        .log()
+        .filter((l) => l.startsWith("upload"))
+        .at(-1),
+    ).toBe("upload SHA256SUMS.txt");
+  });
+
+  it("leaves a complete release a draft when publishing it fails, and publishes it on retry without uploading again", () => {
+    const w = world();
+    const files = w.build("a", FILES);
+    expect(w.run(files, { FAKE_GH_FAIL_EDIT: "1" }).status).not.toBe(0);
+    expect(w.state().draft).toBe(true);
+    expect(w.published()).toEqual(Object.keys(FILES).sort());
+    const uploads = w.log().filter((l) => l.startsWith("upload")).length;
+    const again = w.run(files);
+    expect(again.status, again.stderr).toBe(0);
+    expect(w.state().draft).toBe(false);
+    expect(w.log().filter((l) => l.startsWith("upload")).length).toBe(uploads);
   });
 
   it("uploads nothing, the checksums included, when a published file differs", () => {

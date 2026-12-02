@@ -62,13 +62,20 @@ export class EditFiles implements vscode.FileSystemProvider, vscode.CodeLensProv
     const { project, id } = this.target(uri);
     const item = await project.stet.getItem(id);
     if (!item) throw vscode.FileSystemError.FileNotFound(uri);
-    return Buffer.from(item.draft ?? item.newText, "utf8");
+    const text = item.draft ?? item.newText;
+    this.baselines.set(uri.toString(), text);
+    return Buffer.from(text, "utf8");
   }
+
+  /** The wording each open editor started from: a save is refused when it changed since. */
+  private readonly baselines = new Map<string, string>();
 
   async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
     const { project, id } = this.target(uri);
     try {
-      const changed = await project.stet.setDraft(id, Buffer.from(content).toString("utf8"));
+      const text = Buffer.from(content).toString("utf8");
+      const changed = await project.stet.setDraft(id, text, this.baselines.get(uri.toString()));
+      this.baselines.set(uri.toString(), text);
       if (changed) announce(`$(edit) Your wording for ${id} is saved; still pending: accept when ready`, 6000);
     } catch (e: any) {
       // VS Code shows this with the failed save; the edits stay in the editor.

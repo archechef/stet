@@ -6,6 +6,7 @@ import { anchor, anchorNear } from "../anchor.js";
 import { applyItems } from "../apply.js";
 import { type StetConfig, validateConfig } from "../config.js";
 import { StetError } from "../errors.js";
+import { jjRewritten } from "../jj.js";
 import { type Accepted, type Item, isAccepted, isUncommitted } from "../model.js";
 import type { Stet } from "../service.js";
 import { isSafeRepoPath } from "../text.js";
@@ -40,8 +41,10 @@ export class ReviewBase {
     for (const it of pending) {
       if (it.kind !== "modify") {
         // Compare content, not just existence: a replaced binary exists before and after.
-        const state = await this.stet.wholeFileState(it, view);
-        if (state === "open") stillOpen.push(it);
+        let state = await this.stet.wholeFileState(it, view);
+        // One end of a rename committed, the other only in the working copy: still to commit.
+        if (state === "partial" && (await this.stet.wholeFileState(it, this.stet.workingView()).catch(() => "other")) !== "done") state = "other";
+        if (state === "open" || state === "partial") stillOpen.push(it);
         else {
           it.resolution.committed = head;
           if (state !== "done") it.resolution.committedWithEdits = true;
@@ -90,7 +93,7 @@ export class ReviewBase {
       for (const it of stillOpen) {
         if (share.at === null || acceptedAt(it) <= share.at) continue;
         if (it.kind !== "modify") {
-          if ((await this.stet.wholeFileState(it, sview)) === "open") toApply.push(it);
+          if (["open", "partial"].includes(await this.stet.wholeFileState(it, sview))) toApply.push(it);
           continue;
         }
         const f = await sview.read(it.file);
@@ -112,6 +115,7 @@ export class ReviewBase {
         refText: this.stet.refText,
         neighbours: this.stet.neighbours,
         overrides: new Map(toApply.map((i) => [i.id, i.resolution.appliedText])),
+        completeRenames: true,
       });
       for (const f of res.failed) missing.push({ id: f.item.id, reason: f.reason });
       const what = [
@@ -181,6 +185,16 @@ export class ReviewBase {
               })),
           );
         if (reach.get(c)) continue;
+        // Rewritten by jj (a reworded description, a rebase): the new commit is recorded where
+        // it still holds the change; clearing it let Undo take the change out of a committed,
+        // clean file (bug hunt v0.22.1, P1).
+        const successor = await this.rewrittenHolding(it, c, head);
+        if (successor) {
+          it.resolution.committed = successor;
+          await this.stet.store.putItem(it);
+          changed.push(it);
+          continue;
+        }
         const f = it.kind === "modify" ? await working.read(it.file).catch(() => null) : null;
         const kept =
           it.kind === "modify" ? !!f && this.holdsApplied(it, f.text) : (await this.stet.wholeFileState(it, working).catch(() => "other")) === "done";
@@ -204,6 +218,20 @@ export class ReviewBase {
     const s = await this.stet.store.state();
     s.mainHead = head;
     await this.stet.store.saveState(s);
+  }
+
+  /**
+   * With Jujutsu, the commit jj rewrote `commit` into, if it is on the main line (HEAD or before)
+   * and still holds `it` as accepted; else null (also when jj can't say).
+   */
+  private async rewrittenHolding(it: Accepted, commit: string, head: string): Promise<string | null> {
+    if (!(await this.stet.jj())) return null;
+    const next = await jjRewritten(this.stet.mainPath, commit).catch(() => null);
+    if (!next || next === commit || (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", next, head])) === null) return null;
+    const view = this.stet.treeView(next);
+    if (it.kind !== "modify") return (await this.stet.wholeFileState(it, view).catch(() => "other")) === "done" ? next : null;
+    const f = await view.read(it.file).catch(() => null);
+    return f && this.holdsApplied(it, f.text) ? next : null;
   }
 
   /**

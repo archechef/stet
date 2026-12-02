@@ -111,7 +111,12 @@ export interface ItemFilter {
 // ---------------------------------------------------------------------------
 /** Journal of an accept in progress (`.git/stet/txn.json`). */
 interface AcceptJournal {
-  items: { id: string; appliedText: string; edited: boolean }[];
+  /**
+   * `decision`: the accept's decision id, and `headBlob` what HEAD held of the file: an accept
+   * finished after an interruption gives every item both, as the accept would have (an Undo of
+   * one item undid only it, the rest staying applied: bug hunt v0.22.1, P1).
+   */
+  items: { id: string; appliedText: string; edited: boolean; decision?: string; headBlob?: string | null }[];
 
   /** An undo of accepted items (`Stet.undo`): finishing it makes them pending again. */
   undo?: boolean;
@@ -183,6 +188,18 @@ async function detachedHeadMessage(repo: Repo, mainPath: string, commonDir: stri
   }
   const at = (await repo.tryRun(["rev-parse", "--short", "HEAD"])) ?? "no commit";
   return `Can't determine the main branch: git's HEAD is detached (at ${at}), not on a branch. Switch to your main branch first (\`git switch main\`), ${pass}`;
+}
+
+/**
+ * A rename's state from its two ends: "partial" when one end is as accepted and the other as
+ * before (one of the two paths committed): it is still to commit, not committed with edits
+ * (bug hunt v0.22.1, P1).
+ */
+function renameState(srcDone: boolean, srcOpen: boolean, dstDone: boolean, dstOpen: boolean): "done" | "open" | "partial" | "other" {
+  if (srcDone && dstDone) return "done";
+  if (srcOpen && dstOpen) return "open";
+  if ((srcOpen && dstDone) || (srcDone && dstOpen)) return "partial";
+  return "other";
 }
 
 function libraryCounts(paths: string[], library: LibraryProfile[]): Record<string, number> {
@@ -717,7 +734,15 @@ export class Stet {
    * journaled; any failure restores them. `recoverInterrupted` finishes or undoes an accept that
    * was cut off (crash, killed process). `undo`: this write takes an accept back.
    */
-  async writeWorking(changes: Map<string, FileChange>, resolutions: AcceptJournal["items"], { undo = false } = {}): Promise<void> {
+  /**
+   * `modes`: permissions for files the write creates (by path): a renamed file keeps its old
+   * name's, so an executable stays one (bug hunt v0.22.1). Files that exist keep theirs.
+   */
+  async writeWorking(
+    changes: Map<string, FileChange>,
+    resolutions: AcceptJournal["items"],
+    { undo = false, modes }: { undo?: boolean; modes?: Map<string, number> } = {},
+  ): Promise<void> {
     // Items come from the store, which is plain files: re-check every path before touching disk.
     const bad = [...changes.keys()].filter((p) => !isSafeRepoPath(p));
     if (bad.length) throw new StetError(`Refusing to write outside the project or into its git directory: ${bad.join(", ")}`);
@@ -758,7 +783,7 @@ export class Stet {
           continue;
         }
         createdDirs.push(...(await prepare(this.mainPath, t)));
-        await replaceFile(t.path, d);
+        await replaceFile(t.path, d, modes?.get(p));
       }
     } catch (e: any) {
       const kept = await this.rollbackFiles(journal.files, createdDirs);
@@ -798,6 +823,17 @@ export class Stet {
     return kept;
   }
 
+  /** The permissions a rename among `items` gives its new name: its old name's, read from the working copy. */
+  async renameModes(items: readonly Pick<Item, "file" | "oldFile">[]): Promise<Map<string, number>> {
+    const modes = new Map<string, number>();
+    for (const it of items) {
+      if (it.oldFile === undefined || !isSafeRepoPath(it.oldFile)) continue;
+      const mode = await fileMode(join(this.mainPath, it.oldFile));
+      if (mode !== undefined) modes.set(it.file, mode);
+    }
+    return modes;
+  }
+
   /** Finish (files all written) or undo (cut off while writing) an interrupted accept. */
   async recoverInterrupted(): Promise<void> {
     this.store.assertLocked("recovering an interrupted accept");
@@ -823,8 +859,10 @@ export class Stet {
       for (const r of j.items) {
         const it = await this.store.getItem(r.id);
         if (!it || !isLive(it.status)) continue;
-        this.setStatus(it, "accepted", "user", "completed after an interruption");
-        it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null };
+        this.setStatus(it, "accepted", "user", "completed after an interruption", r.decision ? { decision: r.decision } : {});
+        delete it.acceptFailed;
+        delete it.draft;
+        it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null, ...(r.headBlob !== undefined ? { headBlob: r.headBlob } : {}) };
         await this.store.putItem(it);
         await this.store.appendEvent({ type: "accepted", agent: it.agent, items: [it.id], data: { item: await this.describe(it) } });
       }
@@ -865,15 +903,17 @@ export class Stet {
    * For an accepted whole-file item: is its effect in `view` ("done"), is the file still in its
    * state before the change ("open"), or is something else there ("other")?
    */
-  async wholeFileState(it: Accepted, view: FileView): Promise<"done" | "open" | "other"> {
+  async wholeFileState(it: Accepted, view: FileView): Promise<"done" | "open" | "partial" | "other"> {
     const blob = await view.blobId(it.file);
     const text = async (p: string) => (await view.read(p))?.text ?? null;
     switch (it.kind) {
       case "binary": {
         if (!it.oldFile) return blob === (it.newBlob ?? null) ? "done" : blob === (it.oldBlob ?? null) ? "open" : "other";
-        const src = await view.blobId(it.oldFile);
-        if (src === null && blob === (it.newBlob ?? null)) return "done";
-        return src === (it.oldBlob ?? null) && blob === null ? "open" : "other";
+        // A rename's two ends: the old name gone, the new one there.
+        const srcDone = (await view.blobId(it.oldFile)) === null;
+        const srcOpen = !srcDone && (await view.blobId(it.oldFile)) === (it.oldBlob ?? null);
+        const dstDone = blob !== null && blob === (it.newBlob ?? null);
+        return renameState(srcDone, srcOpen, dstDone, blob === null);
       }
       case "delete-file":
         return blob === null ? "done" : "open";
@@ -881,8 +921,8 @@ export class Stet {
         return (await text(it.file)) === it.resolution.appliedText ? "done" : blob === null ? "open" : "other";
       case "rename-file": {
         const oldGone = (await view.blobId(it.oldFile!)) === null;
-        if (oldGone && (await text(it.file)) === it.resolution.appliedText) return "done";
-        return blob === null && !oldGone ? "open" : "other";
+        const dstDone = (await text(it.file)) === it.resolution.appliedText;
+        return renameState(oldGone, !oldGone && (await text(it.oldFile!)) === it.oldText, dstDone, blob === null);
       }
       default:
         return "other";

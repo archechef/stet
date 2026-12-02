@@ -248,7 +248,8 @@ export function autoGroups(items: Item[], cfg: GroupingConfig, profileOf: (file:
       const deleted = f.kind === "delete-file" || (f.kind === "binary" && !!f.oldBlob && !f.newBlob);
       // A rename with the change that reads it in under its new name: the rename alone, or that
       // change alone, leaves a reference to a file that isn't there (release readiness 0d3e305, P1).
-      const renamed = f.kind === "rename-file" && !!f.oldFile;
+      // A renamed image or other binary file too (bug hunt v0.22.1, P1).
+      const renamed = (f.kind === "rename-file" || f.kind === "binary") && !!f.oldFile;
       if (!added && !deleted && !renamed) continue;
       const users = edits.filter((it) => {
         const inc = profileOf(it.file).includes;

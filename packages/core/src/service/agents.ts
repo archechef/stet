@@ -2,6 +2,8 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { AgentFiles } from "../agentfiles.js";
+import { captureContext } from "../anchor.js";
+import { applyItems } from "../apply.js";
 import { notFound, StetError } from "../errors.js";
 import { Repo } from "../git.js";
 import { pingInbox } from "../inbox.js";
@@ -12,6 +14,7 @@ import {
   type Agent,
   type AgentKind,
   FEEDBACK_TYPES,
+  type Item,
   type ItemStatus,
   isLive,
   NOTIFY_MODES,
@@ -282,21 +285,38 @@ export class Agents {
     } catch {
       return; // jj couldn't say: nothing is moved on a guess
     }
+    // Nothing is recorded for a move git would refuse: a refused move left the records moved and
+    // the workspace not, and committing the agent's edit then didn't help (bug hunt v0.22.1).
+    if (!(await AgentFiles.canMoveDetached(this.stet.repo, this.stet.commonDir, agent, head, tip))) return;
     // The records first: a move that stops halfway is finished at the next call, from them.
     await this.stet.store.withLock(async () => {
       const fresh = await this.requireAgent(agent.id);
-      // The agent's changes made from the old base, in files that are the same in the new one, are
-      // made from the new one too: the next submit sees them as its own, not as new. Ones in files
-      // the rewrite changed keep their base, as after a reviewer's commit (sync replays them).
+      // The agent's changes made from the old base are made from the new one too, so the next
+      // submit sees them as its own, not as new: as they are in files the rewrite left alone, and
+      // found again, as a sync finds them, where it changed the file (bug hunt v0.22.1). One that
+      // isn't found keeps its base, as after a reviewer's commit.
       const from = fresh.baseCommit;
       const to = moved.baseCommit;
       if (from !== to) {
         const same = async (f: string) => (await this.stet.repo.blobId(from, f)) === (await this.stet.repo.blobId(to, f));
-        for (const it of await this.stet.store.items())
-          if (it.agent === agent.id && it.baseCommit === from && (await same(it.file)) && (it.oldFile === undefined || (await same(it.oldFile)))) {
+        const relocate: Item[] = [];
+        for (const it of await this.stet.store.items()) {
+          if (it.agent !== agent.id || it.baseCommit !== from) continue;
+          if ((await same(it.file)) && (it.oldFile === undefined || (await same(it.oldFile)))) {
             it.baseCommit = to;
             await this.stet.store.putItem(it);
+          } else if (it.kind === "modify" && isLive(it.status)) relocate.push(it);
+        }
+        if (relocate.length) {
+          const res = await applyItems(relocate, this.stet.treeView(to), { refText: this.stet.refText, neighbours: this.stet.neighbours });
+          for (const { item, span } of res.applied) {
+            const text = (await this.stet.textAt(to, item.file))!.text;
+            item.range = { ...span };
+            item.context = captureContext(text, span.start, span.end);
+            item.baseCommit = to;
+            await this.stet.store.putItem(item);
           }
+        }
       }
       Object.assign(fresh, moved);
       if (!moved.syncing) delete fresh.syncing;

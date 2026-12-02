@@ -4,7 +4,7 @@
  * the operation's own writes first.
  */
 import type { Group, Item } from "../model.js";
-import { byId, type Store } from "../store.js";
+import { byId, type RecordBatch, type Store } from "../store.js";
 
 /** The record operations a submit uses, of the store or of `PendingWrites`. */
 export interface Records {
@@ -62,11 +62,17 @@ export class PendingWrites implements Records {
     this.deleted.add(id);
   }
 
-  /** Write everything to the store: removed groups, then groups, then items. */
-  async flush(): Promise<void> {
-    for (const id of this.deleted) await this.store.deleteGroup(id);
-    for (const g of this.groups_.values()) await this.store.putGroup(g);
-    for (const it of this.items_.values()) await this.store.putItem(it);
+  /**
+   * Write everything to the store, with `with` (the round, the agent, the events), as one step
+   * (`Store.writeBatch`): an interruption is finished by the next operation, never left half done.
+   */
+  async flush(with_: Omit<RecordBatch, "deleteGroups" | "groups" | "items"> = {}): Promise<void> {
+    await this.store.writeBatch({
+      deleteGroups: [...this.deleted],
+      groups: [...this.groups_.values()],
+      items: [...this.items_.values()],
+      ...with_,
+    });
     this.deleted.clear();
     this.groups_.clear();
     this.items_.clear();

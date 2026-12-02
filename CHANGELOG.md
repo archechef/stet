@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Fixes, from a bug hunt on 0.22.1:
+- **An accept interrupted while saving its records keeps one decision.** An accept of several changes cut off after writing your files finished every change, but one of them lost the decision it shared with the rest: undoing a linked change then took back only part of it. Stet's record of an accept now holds the decision, and finishing it gives every change that decision.
+- **A submit interrupted while saving its records is finished by the next operation.** A change could be left without its round, and a retry made a second round for the rest. A submit's changes, groups, round, the agent's new tip and its event are now written as one step.
+- **A version an agent only staged isn't lost.** Stet works from the workspace's files: a version staged with `git add` and then changed back in the file was overwritten by a submit, and deleted by archiving with the folder. Submit, sync and archive now count it as unsubmitted work and say how to keep it.
+- **A rename with only one of its names committed is still to commit.** Committing only the new name with git marked the rename committed (with edits), Finish review committed nothing, and Undo refused; committing only the old name's removal made Finish review fail. Finish review now commits the other name, for text and binary files.
+- **Undo refuses a change you committed yourself,** where it took the change out of your working copy with the commit keeping it. With Jujutsu, Stet's commit given a new description is followed, where its record was dropped.
+- **A renamed image is linked with the reference to its new name** (Typst `image()`, LaTeX `\includegraphics`), where accepting the rename alone broke the document.
+- **A linked change with a stale part can't be accepted as a whole,** and a unit of it can't be accepted without its stale piece unless you override: accepting the rest wrote a reference to a label that would never come.
+- **Two renames of one file:** accepting one makes the other stale, where it stayed pending.
+- **Jujutsu:** an agent's proposal in a file the reviewer's squash also changed is followed, not proposed again; the agent's edit in such a file is merged when the workspace moves onto the rewritten commits (as `git merge-file` does); a move Stet can't make records nothing.
+- **Permissions:** a renamed executable stays executable, through accept and undo. A file made executable, or a change of its mode alone, isn't proposed (Stet proposes contents): the agent and the reviewer are told.
+- **VS Code: an older single-change editor no longer overwrites wording saved since** in another view; the save is refused and your text stays in the editor.
+- **A note on lines that aren't in the file, or the wrong way round, is refused** (`stet note a main.md:990-991`), where it was put at the end of the file.
+
 ## 0.22.1 — 2026-12-02
 
 Fixes:

@@ -292,9 +292,35 @@ describe.runIf(hasJj)("Jujutsu: agent workspaces when jj rewrites their commits"
     expect(read(wt, "main.tex")).toContain("It also scales");
   });
 
+  it("follows Stet's commit that jj rewrote with a new description: still committed, so Undo refuses (bug hunt v0.22.1)", async () => {
+    const { stet, repo } = await project();
+    const [item] = await proposal(stet, "effective in practice", "effective in real use");
+    expect((await stet.accept([item!.id], { commit: true })).committed).toBeTruthy();
+    jj(repo, "describe", "-r", "@-", "-m", "my wording of Stet's commit");
+    await stet.store.withLock(() => stet.ensureBase());
+    expect((await stet.getItem(item!.id))!.resolution!.committed).toBe(git(repo, "rev-parse", "HEAD"));
+    await expect(stet.undo(item!.id)).rejects.toThrow(/committed already/);
+    expect(read(repo, "main.tex")).toContain("effective in real use");
+  });
+
+  it("keeps an existing proposal, not proposed again, after the reviewer squashes an edit of the same file below it", async () => {
+    const { stet, repo } = await project();
+    const [first] = await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    write(repo, "main.tex", read(repo, "main.tex").replace("The formula", "The equation"));
+    jj(repo, "squash", "--into", "@-");
+    write(wt, "main.tex", read(wt, "main.tex").replace("It scales", "It also scales"));
+    const items = (await stet.submit("a", { title: "two" })).items;
+    expect(items.map((i) => i.newText)).toEqual(["also "]);
+    const kept = (await stet.getItem(first!.id))!;
+    expect(kept.status).toBe("pending");
+    expect(read(wt, "main.tex")).toContain("The equation");
+  });
+
   it("leaves the workspace detached, the agent's edit kept, when the rewrite changes a file the agent edited", async () => {
     const { stet, repo } = await project();
     await proposal(stet, "effective in practice", "effective in real use");
+    const before = structuredClone(await stet.store.getAgent("a"));
     const wt = (await stet.store.getAgent("a"))!.worktree;
     write(wt, "notes.tex", "The agent's notes.\n");
     write(repo, "notes.tex", "Notes, rewritten by me.\n");
@@ -303,6 +329,13 @@ describe.runIf(hasJj)("Jujutsu: agent workspaces when jj rewrites their commits"
     await expect(stet.submit("a", { title: "two" })).rejects.toThrow(/Jujutsu rewrote its commits.*couldn't move/s);
     expect(read(wt, "notes.tex")).toBe("The agent's notes.\n");
     expect(onBranch(wt)).toBeNull();
+    // Nothing recorded for a move that didn't happen (bug hunt v0.22.1).
+    const after = await stet.store.getAgent("a");
+    expect([after!.baseCommit, after!.lastTip]).toEqual([before!.baseCommit, before!.lastTip]);
+    // Following the advice: the files put back as committed, then the move is made.
+    git(wt, "restore", "--staged", "--worktree", ".");
+    await expect(stet.submit("a", { title: "again" })).resolves.toBeDefined();
+    expect(onBranch(wt)).toBe("stet/a");
   });
 });
 
