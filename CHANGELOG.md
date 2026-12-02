@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Fixes:
+- **Jujutsu: an agent's workspace keeps working when jj rewrites its commits.** Rewording, squashing into or rebasing a change of yours below an agent's work makes jj rewrite the agent's commits too, move its branch and leave its workspace detached at the old commits; submit, sync and archive then refused the workspace ("not a Stet agent workspace"). Stet now moves the workspace onto the rewritten commits, keeping the agent's uncommitted edits, and moves its own records with them, so the next submit proposes only what is new. Where an edit of the agent's is in a file the rewrite changes, or jj left a conflict, the workspace is left as it is and Stet says why; `stet doctor` explains a workspace jj detached.
+- **`stet init` with git's HEAD detached says why:** a rebase or bisect under way, a commit checked out, or a Jujutsu folder that isn't next to `.git` (Stet supports colocated jj projects only), and what to do, where it said only "detached HEAD?". VS Code shows the same message.
+- **Stet's guard (for hooks written by an older Stet) checks a known agent workspace with git's HEAD detached,** where it let its tool calls through.
+
 ## 0.22.0 — 2026-12-02
 
 New:

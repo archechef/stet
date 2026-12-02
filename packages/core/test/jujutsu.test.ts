@@ -251,6 +251,73 @@ describe.runIf(hasJj)("Jujutsu: release readiness follow-up", () => {
   });
 });
 
+/** Whether git's HEAD in `wt` is on a branch (jj detaches an agent workspace when it moves its branch). */
+const onBranch = (wt: string) => {
+  try {
+    return git(wt, "symbolic-ref", "--short", "HEAD");
+  } catch {
+    return null;
+  }
+};
+
+describe.runIf(hasJj)("Jujutsu: agent workspaces when jj rewrites their commits", () => {
+  it("follows a change below the agent's work that the reviewer rewords: submit, sync and archive work", async () => {
+    const { stet, repo } = await project();
+    const [first] = await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    jj(repo, "describe", "-r", "@-", "-m", "my notes, reworded");
+    // The agent goes on working in its workspace, as jj left it.
+    write(wt, "main.tex", read(wt, "main.tex").replace("It scales", "It also scales"));
+    expect((await stet.agentForCwd(wt)).id).toBe("a");
+    const items = (await stet.submit("a", { title: "two" })).items;
+    expect(items.map((i) => i.newText)).toEqual(["also "]);
+    expect(onBranch(wt)).toBe("stet/a");
+    expect(read(wt, "main.tex")).toContain("It also scales");
+    expect(git(wt, "status", "--porcelain", "--untracked-files=no")).toBe("");
+    await stet.accept([first!.id], { commit: false });
+    await expect(stet.sync("a")).resolves.toBeDefined();
+    await expect(stet.unsubmittedWork((await stet.store.getAgent("a"))!)).resolves.toEqual([]);
+  });
+
+  it("brings the reviewer's edits squashed below the agent's work into its workspace, not into its proposals", async () => {
+    const { stet, repo } = await project();
+    await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    write(repo, "notes.tex", "Notes, rewritten by me.\n");
+    jj(repo, "squash", "--into", "@-");
+    write(wt, "main.tex", read(wt, "main.tex").replace("It scales", "It also scales"));
+    const items = (await stet.submit("a", { title: "two" })).items;
+    expect(items.map((i) => i.file)).toEqual(["main.tex"]);
+    expect(read(wt, "notes.tex")).toBe("Notes, rewritten by me.\n");
+    expect(read(wt, "main.tex")).toContain("It also scales");
+  });
+
+  it("leaves the workspace detached, the agent's edit kept, when the rewrite changes a file the agent edited", async () => {
+    const { stet, repo } = await project();
+    await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    write(wt, "notes.tex", "The agent's notes.\n");
+    write(repo, "notes.tex", "Notes, rewritten by me.\n");
+    jj(repo, "squash", "--into", "@-");
+    if (onBranch(wt)) return; // a jj that leaves the workspace on its branch: nothing for Stet to follow
+    await expect(stet.submit("a", { title: "two" })).rejects.toThrow(/Jujutsu rewrote its commits.*couldn't move/s);
+    expect(read(wt, "notes.tex")).toBe("The agent's notes.\n");
+    expect(onBranch(wt)).toBeNull();
+  });
+});
+
+describe("setting up with git's HEAD detached", () => {
+  it("says a commit is checked out, and how to go on", async () => {
+    const dir = outsideDir();
+    git(dir, "init", "-q", "-b", "main");
+    write(dir, "main.md", "# Paper\n");
+    git(dir, "add", ".");
+    git(dir, "-c", "user.name=T", "-c", "user.email=t@e.x", "commit", "-qm", "first");
+    git(dir, "checkout", "-q", "--detach");
+    await expect(Stet.init(dir)).rejects.toThrow(/HEAD is detached \(at [0-9a-f]+\).*git switch main.*--main/s);
+  });
+});
+
 describe("jj filesets", () => {
   it("name exactly one file, whatever its characters", () => {
     expect(jjFile("draft[1].tex")).toBe('root-file:"draft[1].tex"');

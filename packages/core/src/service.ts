@@ -161,6 +161,30 @@ async function libraryLanguages(cfg: StetConfig): Promise<LibraryProfile[]> {
 }
 
 /** How many of `paths` each library language has, by its default patterns; those without files left out. */
+/**
+ * Why `stet init` found no branch checked out, and what to do, in place of a bare "detached HEAD":
+ * a rebase or bisect under way, a Jujutsu folder that isn't next to `.git` (Stet takes a project
+ * for a jj one only then), or a commit checked out.
+ */
+async function detachedHeadMessage(repo: Repo, mainPath: string, commonDir: string, cwd: string): Promise<string> {
+  const name = async (p: string) => ((await pathExists(join(commonDir, p))) ? p : null);
+  const pass = "or name your main branch: `stet init --main <branch>`.";
+  if ((await name("rebase-merge")) || (await name("rebase-apply")))
+    return `Can't determine the main branch: a git rebase is under way, with HEAD detached. Finish it (\`git rebase --continue\`) or stop it (\`git rebase --abort\`) first, ${pass}`;
+  if (await name("BISECT_LOG"))
+    return `Can't determine the main branch: a git bisect is under way, with HEAD detached. End it (\`git bisect reset\`) first, ${pass}`;
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (!samePath(dir, mainPath) && (await usesJj(dir)))
+      return (
+        `Can't determine the main branch: git's HEAD is detached, as Jujutsu leaves it, but the Jujutsu folder (${join(dir, ".jj")}) isn't ` +
+        `next to the git one (${mainPath}). Stet supports colocated Jujutsu projects only (\`jj git init --colocate\`); ${pass}`
+      );
+    if (dirname(dir) === dir) break;
+  }
+  const at = (await repo.tryRun(["rev-parse", "--short", "HEAD"])) ?? "no commit";
+  return `Can't determine the main branch: git's HEAD is detached (at ${at}), not on a branch. Switch to your main branch first (\`git switch main\`), ${pass}`;
+}
+
 function libraryCounts(paths: string[], library: LibraryProfile[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const e of library) {
@@ -295,7 +319,7 @@ export class Stet {
         "This Jujutsu project has no bookmark 'main', 'master' or 'trunk' to review on. Create one at your last commit " +
           "(`jj bookmark create main -r @-`), or name yours: `stet init --main <bookmark>`.",
       );
-    if (!branch) throw new StetError("Can't determine the main branch (detached HEAD?). Pass --main <branch>.");
+    if (!branch) throw new StetError(await detachedHeadMessage(repo, mainPath, commonDir, cwd));
     if (!(await repo.revParse(`refs/heads/${branch}`)))
       throw new StetError(`Branch '${branch}' has no commits yet. Commit your document first, then run \`stet init\`.`);
     const store = new Store(join(commonDir, "stet"));

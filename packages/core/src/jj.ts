@@ -96,3 +96,23 @@ export async function jjCommit(cwd: string, paths: string[], message: string): P
     };
   }
 }
+
+/**
+ * What jj made of `commit`: itself while it is in jj's history; after jj rewrote it (a change
+ * reworded, squashed into or rebased), the one visible commit of the same change; null when there
+ * is none, or several (a divergent change). Throws when jj can't be asked.
+ */
+export async function jjRewritten(cwd: string, commit: string): Promise<string | null> {
+  if (await jjVisible(cwd, commit)) return commit;
+  const change = (await jj(["--ignore-working-copy", "log", "--no-graph", "-r", commit, "-T", "change_id"], cwd)).trim();
+  if (!/^[k-z]+$/.test(change)) return null;
+  const out = (await jj(["--ignore-working-copy", "log", "--no-graph", "-r", `change_id(${change})`, "-T", 'commit_id ++ "\\n"'], cwd))
+    .split("\n")
+    .filter(Boolean);
+  return out.length === 1 ? out[0]! : null;
+}
+
+/** Whether `commit` has a conflict jj recorded in it (exported to git as `.jjconflict-*` files). */
+export async function jjConflicted(cwd: string, commit: string): Promise<boolean> {
+  return (await jj(["--ignore-working-copy", "log", "--no-graph", "-r", commit, "-T", 'if(conflict, "c")'], cwd)).trim() === "c";
+}

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StetError } from "./errors.js";
 import { filterOverrides, gitRaw, Repo, STET_IDENTITY, untrustedWorktreeConfig } from "./git.js";
+import { usesJj } from "./jj.js";
 import type { Agent } from "./model.js";
 import { replaceFile } from "./safefs.js";
 import { WORKSPACE_EXCLUDES } from "./workspace.js";
@@ -34,6 +35,13 @@ export class AgentFiles {
     await AgentFiles.restoreBranch(main, gitDir, agent);
     const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
     if (head !== `ref: refs/heads/${agent.branch}`) {
+      if (!head.startsWith("ref:") && (await usesJj(main.cwd)))
+        throw new StetError(
+          `The agent workspace is detached from its branch '${agent.branch}': Jujutsu rewrote its commits, and Stet couldn't move ` +
+            `the workspace onto the rewritten ones (an edit of the agent's in a file they change, or a jj conflict in them). ` +
+            `Commit or undo that edit in the workspace, or resolve the conflict with jj, then try again; ` +
+            `or switch it back yourself: git -C "${agent.worktree}" switch ${agent.branch}`,
+        );
       throw new StetError(
         `The agent workspace is not on its branch '${agent.branch}' (${head.replace(/^ref: refs\/heads\//, "") || "detached"}). Switch it back first.`,
       );
@@ -58,6 +66,31 @@ export class AgentFiles {
     if (!at || !(await main.revParse(`${at}^{commit}`))) return;
     await main.run(["update-ref", "-m", "stet: restore the agent branch", ref, at, ""]);
     if (head !== `ref: ${ref}`) await replaceFile(join(gitDir, "HEAD"), `ref: ${ref}\n`);
+  }
+
+  /**
+   * A workspace left detached at `from` moved to its branch at `to` and put back on it, its
+   * uncommitted edits kept: after Jujutsu rewrote the agent's commits (see
+   * `Agents.followJjRewrite`). Refused, with nothing changed, where `git checkout` refuses: an
+   * edit of the agent's in a file that differs between the two, or an untracked file `to` adds.
+   */
+  static async moveDetached(main: Repo, commonDir: string, agent: Agent, from: string, to: string): Promise<boolean> {
+    const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
+    const ref = `refs/heads/${agent.branch}`;
+    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    if (head !== from || (await main.revParse(ref)) !== to) return false;
+    const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
+    const files = new AgentFiles(main, commonDir, agent, gitDir, config);
+    const moved = await files.withIndex(async (git, env, index) => {
+      await git.run(["read-tree", from], { env });
+      await git.tryRun(["update-index", "-q", "--refresh"], { env });
+      // A two-tree merge: files that differ are rewritten, and an edited one among them refuses it.
+      if ((await git.tryRun(["read-tree", "-m", "-u", from, to], { env })) === null) return false;
+      await files.publishIndex(index);
+      return true;
+    });
+    if (moved) await replaceFile(join(gitDir, "HEAD"), `ref: ${ref}\n`);
+    return moved;
   }
 
   get branchRef(): string {

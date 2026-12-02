@@ -237,7 +237,9 @@ async function guard(): Promise<number> {
     const stet = await Stet.open(cwd, located);
     const cfg = await stet.config();
     const branch = await new Repo(toplevel, stet.untrustedConfig).tryRun(["symbolic-ref", "--short", "HEAD"]);
-    if (!branch?.startsWith(cfg.agentBranchPrefix)) return 0; // not an agent workspace
+    // A known workspace counts even with git's HEAD detached there (Jujutsu leaves it so).
+    const known = (await stet.agentByWorktree(toplevel))?.state === "active";
+    if (!known && !branch?.startsWith(cfg.agentBranchPrefix)) return 0; // not an agent workspace
     const reason = checkToolUse(input, { worktree: toplevel, mainPath, commonDir, ...(cfg.cli ? { cli: cfg.cli } : {}) });
     return reason ? block(reason) : 0;
   } catch (e: any) {

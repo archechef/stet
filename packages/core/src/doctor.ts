@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { compareVersions, gitVersion, Repo } from "./git.js";
 import { hookStatus } from "./hooks.js";
+import { usesJj } from "./jj.js";
 import { PROFILES, profilesFor } from "./lang/index.js";
 import { isLive } from "./model.js";
 import { pathExists } from "./paths.js";
@@ -238,6 +239,7 @@ export async function doctor(cwd: string): Promise<DoctorCheck[]> {
 
   // Agents ---------------------------------------------------------------------
   const worktrees = await stet.repo.worktrees();
+  const jj = await usesJj(stet.mainPath);
   const items = await stet.store.items();
   const agents = (await stet.listAgents()).filter((a) => a.state === "active");
   if (!agents.length) add({ name: "agents", status: "info", message: "no agents yet", fix: "stet agent new <name>" });
@@ -248,8 +250,23 @@ export async function doctor(cwd: string): Promise<DoctorCheck[]> {
       add({ name: n, status: "error", message: `workspace missing (${a.worktree})`, fix: `stet agent archive ${a.id}  (then create a new one)` });
       continue;
     }
+    if (!wt.branch && jj) {
+      // Jujutsu rewrote the agent's commits and left the workspace at the old ones (Stet follows at its next call).
+      add({
+        name: n,
+        status: "warn",
+        message: `workspace detached from '${a.branch}': Jujutsu rewrote its commits`,
+        fix: `stet sync  (in the workspace; Stet moves it onto the rewritten commits, its edits kept)`,
+      });
+      continue;
+    }
     if (wt.branch !== a.branch) {
-      add({ name: n, status: "error", message: `workspace is on '${wt.branch}', expected '${a.branch}'`, fix: `git -C "${a.worktree}" switch ${a.branch}` });
+      add({
+        name: n,
+        status: "error",
+        message: `workspace is on '${wt.branch ?? "a detached HEAD"}', expected '${a.branch}'`,
+        fix: `git -C "${a.worktree}" switch ${a.branch}`,
+      });
       continue;
     }
     try {

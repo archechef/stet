@@ -1,11 +1,12 @@
 /** Agent workspaces (§7.1): create, refresh, archive, find and notify agents, and their status. */
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { AgentFiles } from "../agentfiles.js";
 import { notFound, StetError } from "../errors.js";
 import { Repo } from "../git.js";
 import { pingInbox } from "../inbox.js";
 import { archivedMessage, STET_MARKER } from "../instructions.js";
+import { jjConflicted, jjRewritten, usesJj } from "../jj.js";
 import { documentProfile } from "../lang/index.js";
 import {
   type Agent,
@@ -138,8 +139,11 @@ export class Agents {
     if (registered) await this.checkWorktree(registered.worktree);
     const wt = new Repo(cwd, this.stet.untrustedConfig);
     const top = await wt.tryRun(["rev-parse", "--show-toplevel"]);
-    const branch = await wt.tryRun(["symbolic-ref", "--short", "HEAD"]);
+    let branch = await wt.tryRun(["symbolic-ref", "--short", "HEAD"]);
     const cfg = await this.stet.config();
+    // A known workspace git left detached (Jujutsu does, when it rewrites the agent's commits) is
+    // still that agent's: its branch is put back by the operation (see followJjRewrite).
+    if (!branch && top && registered && samePath(top, registered.worktree)) branch = registered.branch;
     if (!top || !branch?.startsWith(cfg.agentBranchPrefix)) {
       throw new StetError(
         `This folder is not a Stet agent workspace (branch '${branch ?? "?"}'). ` +
@@ -239,8 +243,68 @@ export class Agents {
    * Git access to an agent's files that does not rely on the worktree's own git metadata
    * (spec §9; see `AgentFiles`).
    */
-  agentFiles(agent: Agent): Promise<AgentFiles> {
+  async agentFiles(agent: Agent): Promise<AgentFiles> {
+    await this.followJjRewrite(agent);
     return AgentFiles.open(this.stet.repo, this.stet.commonDir, agent);
+  }
+
+  /**
+   * Jujutsu rewrites an agent's commits along with the reviewer's (a change below them reworded,
+   * squashed into or rebased), moves the agent's branch to the new ones and leaves its workspace
+   * detached at the old ones: submit, sync and archive then refused the workspace. Followed here:
+   * Stet's records of the agent's commits move to their rewritten versions (`agent` too), and the
+   * workspace onto its branch, its uncommitted edits kept. Only when jj alone moved the branch
+   * since the workspace was on it, each recorded commit has one rewritten version, and the branch
+   * has no jj conflict; anything else is left as it is, for the workspace check to explain.
+   */
+  async followJjRewrite(agent: Agent): Promise<void> {
+    if (agent.state !== "active" || !(await usesJj(this.stet.mainPath))) return;
+    const gitDir = await this.checkWorktree(agent.worktree).catch(() => null);
+    if (!gitDir) return;
+    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head)) return;
+    const ref = `refs/heads/${agent.branch}`;
+    const tip = await this.stet.repo.revParse(ref);
+    if (!tip || tip === head) return;
+    // The branch's own log, newest first: every move since it was at `head` is jj's.
+    const log = ((await this.stet.repo.tryRun(["reflog", "show", "--format=%H %gs", ref])) ?? "").split("\n").filter(Boolean);
+    const at = log.findIndex((l) => l.split(" ")[0] === head);
+    if (at < 1 || !log.slice(0, at).every((l) => l.slice(l.indexOf(" ") + 1) === "export from jj")) return;
+    const cwd = this.stet.mainPath;
+    let moved: Pick<Agent, "baseCommit" | "lastTip" | "syncing">;
+    try {
+      if ((await jjRewritten(cwd, head)) !== tip || (await jjConflicted(cwd, tip))) return;
+      const [baseCommit, lastTip, syncTip, syncBase] = await Promise.all(
+        [agent.baseCommit, agent.lastTip, agent.syncing?.tip, agent.syncing?.base].map((c) => (c ? jjRewritten(cwd, c) : null)),
+      );
+      if (!baseCommit || !lastTip || (agent.syncing && (!syncTip || !syncBase))) return;
+      moved = { baseCommit, lastTip, syncing: agent.syncing ? { tip: syncTip!, base: syncBase! } : undefined };
+    } catch {
+      return; // jj couldn't say: nothing is moved on a guess
+    }
+    // The records first: a move that stops halfway is finished at the next call, from them.
+    await this.stet.store.withLock(async () => {
+      const fresh = await this.requireAgent(agent.id);
+      // The agent's changes made from the old base, in files that are the same in the new one, are
+      // made from the new one too: the next submit sees them as its own, not as new. Ones in files
+      // the rewrite changed keep their base, as after a reviewer's commit (sync replays them).
+      const from = fresh.baseCommit;
+      const to = moved.baseCommit;
+      if (from !== to) {
+        const same = async (f: string) => (await this.stet.repo.blobId(from, f)) === (await this.stet.repo.blobId(to, f));
+        for (const it of await this.stet.store.items())
+          if (it.agent === agent.id && it.baseCommit === from && (await same(it.file)) && (it.oldFile === undefined || (await same(it.oldFile)))) {
+            it.baseCommit = to;
+            await this.stet.store.putItem(it);
+          }
+      }
+      Object.assign(fresh, moved);
+      if (!moved.syncing) delete fresh.syncing;
+      await this.stet.store.putAgent(fresh);
+    });
+    Object.assign(agent, moved);
+    if (!moved.syncing) delete agent.syncing;
+    await AgentFiles.moveDetached(this.stet.repo, this.stet.commonDir, agent, head, tip);
   }
 
   /**
@@ -250,6 +314,8 @@ export class Agents {
    */
   async unsubmittedWork(agent: Agent): Promise<string[]> {
     const out: string[] = [];
+    // Commits jj rewrote are not new work of the agent's.
+    await this.followJjRewrite(agent);
     const tip = await this.stet.repo.revParse(`refs/heads/${agent.branch}`);
     const known = [agent.lastTip, agent.syncing?.tip].filter((t): t is string => !!t);
     if (tip && !known.includes(tip)) {
