@@ -16,7 +16,9 @@ import { basename, join } from "node:path";
 const SUMS = "SHA256SUMS.txt";
 
 function gh(args, { allowFail = false } = {}) {
-  const r = spawnSync("gh", args, { encoding: "utf8" });
+  // Tests set STET_TEST_GH to a stand-in script, run with Node (a script on PATH doesn't run as `gh` on Windows).
+  const stub = process.env.STET_TEST_GH;
+  const r = stub ? spawnSync(process.execPath, [stub, ...args], { encoding: "utf8" }) : spawnSync("gh", args, { encoding: "utf8" });
   if (r.error) throw r.error;
   if (r.status !== 0 && !allowFail) throw new Error(`gh ${args[0]} ${args[1] ?? ""} failed: ${(r.stderr || r.stdout).trim()}`);
   return r;

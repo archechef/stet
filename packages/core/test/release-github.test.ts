@@ -4,19 +4,18 @@
  * files, under a version.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "../../../scripts/github-release.mjs");
 
 // A `gh` for `release view|create|download|upload|edit`, its release in $FAKE_GH/release.
-const FAKE_GH = `#!/usr/bin/env node
-const fs = require("node:fs"), path = require("node:path");
+const FAKE_GH = `const fs = require("node:fs"), path = require("node:path");
 const root = process.env.FAKE_GH, rel = path.join(root, "release"), state = path.join(root, "state.json");
-const [, , cmd, sub, tag, ...rest] = process.argv;
+const [, , , sub, tag, ...rest] = process.argv;
 fs.appendFileSync(path.join(root, "log"), [sub, ...rest.filter((a) => !a.startsWith("-")).map((a) => path.basename(a))].join(" ") + "\\n");
 const read = () => (fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : null);
 const save = (s) => fs.writeFileSync(state, JSON.stringify(s));
@@ -41,10 +40,8 @@ afterEach(() => {
 function world() {
   const root = mkdtempSync(join(tmpdir(), "stet-gh-"));
   dirs.push(root);
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), FAKE_GH);
-  chmodSync(join(bin, "gh"), 0o755);
+  // Run by the script with Node (STET_TEST_GH): never the real gh, on any system.
+  writeFileSync(join(root, "gh.cjs"), FAKE_GH);
   const build = (name: string, files: Record<string, string>) => {
     const d = join(root, name);
     mkdirSync(d);
@@ -55,7 +52,7 @@ function world() {
   const run = (dir: string, env: Record<string, string> = {}) =>
     spawnSync(process.execPath, [SCRIPT, "v1.2.3", dir, join(root, "notes.md")], {
       encoding: "utf8",
-      env: { ...process.env, ...env, FAKE_GH: root, PATH: `${bin}${delimiter}${process.env.PATH}` },
+      env: { ...process.env, ...env, FAKE_GH: root, STET_TEST_GH: join(root, "gh.cjs") },
     });
   const published = () => (existsSync(join(root, "release")) ? readdirSync(join(root, "release")).sort() : []);
   const asset = (f: string) => readFileSync(join(root, "release", f), "utf8");
