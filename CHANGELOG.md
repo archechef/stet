@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Development tools updated for new `minimatch` advisories (`npm audit` is clean): vsce's pinned `minimatch` moves to 11.0.10, and `@vscode/vsce` to 4.1.1. The extension and CLI were not affected; the packaged .vsix has the same files.
+
 ## 0.22.2 — 2026-12-03
 
 Fixes, from a bug hunt on 0.22.1:
