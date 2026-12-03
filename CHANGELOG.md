@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.2 — 2026-12-03
 
 Fixes, from a bug hunt on 0.22.1:
 - **An accept interrupted while saving its records keeps one decision.** An accept of several changes cut off after writing your files finished every change, but one of them lost the decision it shared with the rest: undoing a linked change then took back only part of it. Stet's record of an accept now holds the decision, and finishing it gives every change that decision.
