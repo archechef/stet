@@ -63,6 +63,31 @@ describe("a workspace's git link and settings (security audit 2026-09)", () => {
     await expect(stet.submit("a", { title: "t" })).rejects.toThrow(/config\.worktree/);
   });
 
+  it("accepts the empty config.worktree Claude Code's sandbox leaves, but not a link or folder there", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    const gitDir = await verifyAgentWorktree(wt, stet.commonDir);
+    const cw = join(gitDir, "config.worktree");
+    writeFileSync(cw, "");
+    await expect(verifyAgentWorktree(wt, stet.commonDir)).resolves.toBe(gitDir);
+    edit(wt, "main.tex", "effective in practice", "effective in real use");
+    const { items } = await stet.submit("a", { title: "t" });
+    expect(items.length).toBeGreaterThan(0);
+    const { rmSync, mkdirSync: mk, symlinkSync } = await import("node:fs");
+    rmSync(cw);
+    mk(cw);
+    await expect(verifyAgentWorktree(wt, stet.commonDir)).rejects.toThrow(/config\.worktree/);
+    rmSync(cw, { recursive: true });
+    const target = join(wt, "..", "evil-config");
+    writeFileSync(target, "");
+    try {
+      symlinkSync(target, cw);
+    } catch {
+      return; // No symlinks (Windows without the privilege).
+    }
+    await expect(verifyAgentWorktree(wt, stet.commonDir)).rejects.toThrow(/config\.worktree/);
+  });
+
   it("never lets a configured fsmonitor run during Stet's own git calls", async () => {
     const { stet, repo } = await setup({ "main.tex": PAPER });
     const { worktree: wt } = await stet.newAgent("a");

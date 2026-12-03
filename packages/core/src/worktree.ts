@@ -45,6 +45,9 @@ export async function verifyAgentWorktree(worktree: string, commonDir: string): 
   if (!gst?.isDirectory()) fail("its git directory is missing");
   const cd = (await readFile(join(gitDir, "commondir"), "utf8").catch(() => "")).trim();
   if (!cd || (await real(resolve(gitDir, cd))) !== common) fail("its git directory points to another repository");
-  if (await lstat(join(gitDir, "config.worktree")).catch(() => null)) fail("it has its own git config (config.worktree)");
+  // An empty regular file sets nothing: Claude Code's sandbox leaves one behind as the mount point
+  // that protects it (with `.claude-sandbox-noreplace` folders), which refused every command there.
+  const wc = await lstat(join(gitDir, "config.worktree")).catch(() => null);
+  if (wc && !(wc.isFile() && wc.size === 0)) fail("it has its own git config (config.worktree)");
   return gitDir;
 }

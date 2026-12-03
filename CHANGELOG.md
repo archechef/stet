@@ -15,6 +15,7 @@ Fixes, from a bug hunt on 0.22.1:
 - **Permissions:** a renamed executable stays executable, through accept and undo. A file made executable, or a change of its mode alone, isn't proposed (Stet proposes contents): the agent and the reviewer are told.
 - **VS Code: an older single-change editor no longer overwrites wording saved since** in another view; the save is refused and your text stays in the editor.
 - **Sandboxed commands can't write the workspace's tool settings** (`.mcp.json`, `.claude/settings.json`, `.codex/`), which start programs outside the sandbox: Stet's Claude settings deny them explicitly (`sandbox.filesystem.denyWrite`), where this rested on Claude Code's defaults. SECURITY.md says what protects them with each tool.
+- **Claude Code's sandbox no longer locks Stet out of a workspace.** Its sandbox leaves an empty `config.worktree` in the workspace's git folder (where it protects that file), and Stet took it for a changed git setup: every command the agent ran, and Stet's own tools, were refused. An empty one sets nothing and is now accepted; one with settings, a link or a folder there is still refused.
 - **A note on lines that aren't in the file, or the wrong way round, is refused** (`stet note a main.md:990-991`), where it was put at the end of the file.
 
 ## 0.22.1 — 2026-12-02
