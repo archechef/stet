@@ -43,6 +43,8 @@ const vscode = acquireVsCodeApi();
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 const setupButton = byId("setup");
 if (setupButton) setupButton.onclick = () => vscode.postMessage({ type: "setup" });
+const rootButton = byId("root");
+if (rootButton) rootButton.onclick = () => vscode.postMessage({ type: "root" });
 const extrasButton = byId("extras");
 if (extrasButton) extrasButton.onclick = () => vscode.postMessage({ type: "extras" });
 const PAGES = JSON.parse(byId("stet-pages")?.textContent || "null") as Pages | null;

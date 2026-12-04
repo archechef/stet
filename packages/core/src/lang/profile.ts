@@ -284,8 +284,16 @@ export interface Typesetter {
   doctor(which: (cmd: string, args: string[]) => Promise<string | null>): Promise<DoctorCheck[]>;
   /** Environment variables of every build, with the build's home folder (in a container, or a process). */
   buildEnv(env: PreviewEnv, home: string, container: boolean): Record<string, string>;
-  /** The document to compile among `files` (source files below the project, with their text), or null. */
-  detectRoot(files: Map<string, string>, cfg: PreviewConfig): string | null;
+  /**
+   * The document to compile among `files` (source files below the project, with their text), or
+   * null. `file`: the file of the change shown, when there is one: the document it belongs to (a
+   * project may have several). Without it, the project's one document.
+   */
+  detectRoot(files: Map<string, string>, cfg: PreviewConfig, file?: string): string | null;
+  /** The documents a change to `file` may be shown in, for the reviewer to choose from when `detectRoot` can't tell. */
+  documents?(files: Map<string, string>, file?: string): string[];
+  /** How to say in `file` itself which document it belongs to (LaTeX: a `% !TEX root` line); `docs`: the candidates. */
+  rootAdvice?(file: string, docs: string[]): string;
   /** Compile `root` in `work`: the PDF (absolute path) or null, and the log. */
   compile(run: RunIsolated, work: string, root: string, cfg: PreviewConfig): Promise<{ pdf: string | null; log: string }>;
   /** Files of an earlier build (relative to `work`) that must not pass for this one's. */

@@ -197,19 +197,69 @@ function buildEnv(env: PreviewEnv, home: string, container: boolean): Record<str
 /** Files a Typst file includes or imports (`#include "ch1.typ"`, `#import "template.typ": *`). */
 const READS = /#?\b(?:include|import)\s+"([^"@][^"]*)"/g;
 
-/** The document to compile: `rootFile`, else `main.typ`, else the one top-level .typ file no other file reads in. Null if unclear. */
-export function detectRoot(files: Map<string, string>, rootFile: string | null): string | null {
-  if (rootFile) return files.has(rootFile) ? rootFile : null;
-  if (files.has("main.typ")) return "main.typ";
-  const read = new Set<string>();
+/** What each file includes or imports, as paths in the project. */
+function readsOf(files: Map<string, string>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
   for (const [path, text] of files) {
+    const set = new Set<string>();
     for (const m of text.replace(/(^|[^:])\/\/.*$/gm, "$1").matchAll(READS)) {
       const ref = m[1]!.trim();
-      read.add(ref.startsWith("/") ? ref.slice(1) : posix.normalize(posix.join(posix.dirname(path), ref)));
+      set.add(ref.startsWith("/") ? ref.slice(1) : posix.normalize(posix.join(posix.dirname(path), ref)));
+    }
+    out.set(path, set);
+  }
+  return out;
+}
+
+/** A name that never reaches typst as an option (security report 5e4c6af, S18). */
+const safeRoot = (p: string) => !p.startsWith("-") && /\.typ$/i.test(p);
+
+/** The documents of a project: the .typ files no other file includes or imports. */
+function roots(files: Map<string, string>, read: Map<string, Set<string>>): string[] {
+  const any = new Set([...read.values()].flatMap((s) => [...s]));
+  return [...files.keys()].filter((p) => safeRoot(p) && !any.has(p)).sort();
+}
+
+/** Whether `doc` reads `file`, through the files it reads. */
+function reaches(read: Map<string, Set<string>>, doc: string, file: string): boolean {
+  const seen = new Set([doc]);
+  const todo = [doc];
+  while (todo.length) {
+    for (const p of read.get(todo.pop()!) ?? []) {
+      if (p === file) return true;
+      if (seen.has(p)) continue;
+      seen.add(p);
+      todo.push(p);
     }
   }
-  // A name starting with "-" would reach typst as an option, not a file: never taken.
-  const top = [...files.keys()].filter((p) => !p.includes("/") && !p.startsWith("-") && /\.typ$/i.test(p) && !read.has(p));
+  return false;
+}
+
+/** The documents a change to `file` may be shown in: those that are it or read it; without `file`, every document. */
+export function documents(files: Map<string, string>, file?: string): string[] {
+  const read = readsOf(files);
+  const all = roots(files, read);
+  return file === undefined ? all : all.filter((d) => d === file || reaches(read, d, file));
+}
+
+/**
+ * The document to compile for a change to `file`: the file itself when nothing includes it, else
+ * the one document that reads it; else `rootFile`, `main.typ`, or the one top-level .typ file no
+ * other file reads in. Null if unclear.
+ */
+export function detectRoot(files: Map<string, string>, rootFile: string | null, file?: string): string | null {
+  const read = readsOf(files);
+  if (file !== undefined && files.has(file)) {
+    const docs = roots(files, read);
+    if (docs.includes(file)) return file;
+    const with_ = docs.filter((d) => reaches(read, d, file));
+    if (with_.length === 1) return with_[0]!;
+    if (rootFile && with_.includes(rootFile)) return rootFile;
+    if (with_.length > 1) return null;
+  }
+  if (rootFile) return files.has(rootFile) && safeRoot(rootFile) ? rootFile : null;
+  if (files.has("main.typ")) return "main.typ";
+  const top = roots(files, read).filter((p) => !p.includes("/"));
   return top.length === 1 ? top[0]! : null;
 }
 
@@ -627,7 +677,8 @@ export const TYPST_TYPESETTER: Typesetter = {
     return [check];
   },
   buildEnv,
-  detectRoot: (files, cfg) => detectRoot(files, cfg.rootFile),
+  detectRoot: (files, cfg, file) => detectRoot(files, cfg.rootFile, file),
+  documents,
   compile: (run, work, root) => compile(run, work, root),
   outputs: (root) => [pdfOf(root)],
   noSpot: (text, offset) => inDefinition(text, offset),

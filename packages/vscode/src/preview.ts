@@ -82,10 +82,32 @@ export class PreviewPanel implements vscode.Disposable {
       this.panel.webview.onDidReceiveMessage((m) => {
         if (m?.type === "setup" && this.current) void this.setup(this.current.project).then(() => this.refresh());
         if (m?.type === "extras" && this.current) void this.extras(this.current.project).then(() => this.refresh());
+        if (m?.type === "root" && this.current) void this.chooseRoot(this.current);
         if (m?.type === "page" && this.current && Number.isInteger(m.n) && m.n >= 1) void this.sendPage(m.version, m.n);
       });
     }
     this.follow(t);
+  }
+
+  /**
+   * Stet couldn't tell which document `t`'s file is in: the reviewer picks one of those it found,
+   * kept as the project's document (preview.rootFile), and the previews are built again.
+   */
+  private async chooseRoot(t: Target): Promise<void> {
+    const r = this.results.get(keyOf(t));
+    const docs = r?.status === "unavailable" ? (r.documents ?? []) : [];
+    if (!docs.length) return;
+    const pick = await vscode.window.showQuickPick(
+      docs.map((d) => ({ label: d })),
+      { title: `The document to compile for previews of ${t.item.file}`, placeHolder: "Used whenever a file doesn't say which document it belongs to" },
+    );
+    if (!pick) return;
+    try {
+      await t.project.stet.setPreviewRoot(pick.label);
+    } catch (e) {
+      return void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+    }
+    this.refresh();
   }
 
   /** The result for `t` if it is built (nothing is started). */

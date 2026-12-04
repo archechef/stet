@@ -7,6 +7,7 @@ import { LATEX } from "../src/lang/index.js";
 import {
   detectEngine,
   detectRoot,
+  documents,
   errorsOf,
   excerpt,
   LATEX_TYPESETTER,
@@ -14,10 +15,12 @@ import {
   parseSynctex,
   plainWords,
   previewExtrasContainerfile,
+  rootAdvice,
 } from "../src/lang/latex-preview.js";
 import { applyChanges, cropRegion, insideDir, PreviewBuilder, type PreviewRequest, readJson } from "../src/preview/builder.js";
 import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
 import { changeMarks, findWords, findWordsIn, markRuns, parseWords, wordDiff } from "../src/preview/words.js";
+import { sha256 } from "../src/text.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
 /** The preview settings with LaTeX's own (`tex`, `texImage`, …), as a project has them. */
@@ -469,6 +472,97 @@ describe("the document to compile", () => {
   });
 });
 
+describe("preview: the document a change is in, in a project with several (feedback 2026-12-04)", () => {
+  const DOC = (body: string) => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+  /** A research repository: a paper in a subfolder, notes at the top, reports with their own sections. */
+  const project = () =>
+    new Map([
+      ["paper/paper.tex", DOC("\\input{sections/introduction}\n\\input{appendices/appendix}")],
+      ["paper/paper-preamble.tex", "% !TEX root = paper.tex\n\\usepackage{amsmath}\n"],
+      ["paper/sections/introduction.tex", "% !TEX root = ../paper.tex\nWe study assumptions.\n"],
+      ["paper/appendices/appendix.tex", "% !TEX root = ../paper.tex\nMore.\n"],
+      ["notes.tex", DOC("Notes.")],
+      ["literature.tex", DOC("Literature.")],
+      ["reports/circular/main.tex", DOC("\\input{sections/01-intro}")],
+      ["reports/circular/sections/01-intro.tex", "Circular intro, no comment.\n"],
+      ["reports/other/main.tex", DOC("\\subfile{parts/x}")],
+      ["reports/other/parts/x.tex", "Another.\n"],
+      ["preamble/macros.tex", "\\newcommand{\\R}{\\mathbb{R}}\n"],
+      ["shared/defs.tex", "Shared.\n"],
+      ["a.tex", DOC("\\input{shared/defs}")],
+      ["b.tex", DOC("\\input{shared/defs}")],
+    ]);
+
+  it("takes the document a `% !TEX root` comment names, relative to the file", () => {
+    expect(detectRoot(project(), null, "paper/sections/introduction.tex")).toBe("paper/paper.tex");
+    expect(detectRoot(project(), null, "paper/paper-preamble.tex")).toBe("paper/paper.tex");
+    // Followed when the file it names names another; spelled without .tex, or in another case.
+    const f = project();
+    f.set("paper/sections/sub.tex", "%!tex root=introduction\nSub.\n");
+    expect(detectRoot(f, null, "paper/sections/sub.tex")).toBe("paper/paper.tex");
+    // Even over the project's configured document.
+    expect(detectRoot(project(), "notes.tex", "paper/appendices/appendix.tex")).toBe("paper/paper.tex");
+  });
+
+  it("takes the file itself when it is a document, and the one document that reads it", () => {
+    expect(detectRoot(project(), null, "notes.tex")).toBe("notes.tex");
+    expect(detectRoot(project(), "notes.tex", "literature.tex")).toBe("literature.tex");
+    expect(detectRoot(project(), null, "reports/circular/sections/01-intro.tex")).toBe("reports/circular/main.tex");
+    expect(detectRoot(project(), null, "reports/other/parts/x.tex")).toBe("reports/other/main.tex");
+  });
+
+  it("asks when several documents read the file, unless the configured one is among them", () => {
+    expect(detectRoot(project(), null, "shared/defs.tex")).toBeNull();
+    expect(documents(project(), "shared/defs.tex")).toEqual(["a.tex", "b.tex"]);
+    expect(detectRoot(project(), "b.tex", "shared/defs.tex")).toBe("b.tex");
+  });
+
+  it("falls back to the configured document, then main.tex or the one top-level document, for a file no document reads", () => {
+    expect(detectRoot(project(), "notes.tex", "preamble/macros.tex")).toBe("notes.tex");
+    expect(detectRoot(project(), null, "preamble/macros.tex")).toBeNull();
+    expect(documents(project(), "preamble/macros.tex")).toEqual([]); // nothing includes it
+    expect(documents(project())).toHaveLength(7); // every document, to choose from
+  });
+
+  it("ignores a comment naming a file outside the project or missing, and never takes a name starting with '-'", () => {
+    const f = project();
+    f.set("reports/circular/sections/01-intro.tex", "% !TEX root = ../../../../etc/passwd\nText.\n");
+    expect(detectRoot(f, null, "reports/circular/sections/01-intro.tex")).toBe("reports/circular/main.tex");
+    f.set("reports/circular/sections/01-intro.tex", "% !TEX root = missing.tex\nText.\n");
+    expect(detectRoot(f, null, "reports/circular/sections/01-intro.tex")).toBe("reports/circular/main.tex");
+    f.set("x/-evil.tex", DOC("x"));
+    f.set("x/part.tex", "% !TEX root = -evil.tex\n");
+    expect(detectRoot(f, null, "x/part.tex")).toBeNull();
+    expect(detectRoot(f, null, "x/-evil.tex")).toBeNull();
+    expect(documents(f)).not.toContain("x/-evil.tex");
+  });
+
+  it("doesn't count a commented-out \\input", () => {
+    const f = new Map([
+      ["main.tex", DOC("% \\input{old}")],
+      ["thesis.tex", DOC("\\input{old}")],
+      ["old.tex", "Old.\n"],
+    ]);
+    expect(detectRoot(f, null, "old.tex")).toBe("thesis.tex");
+  });
+
+  it("says how to name the document in the file, with the path from it to the nearest candidate", () => {
+    expect(rootAdvice("paper/sections/x.tex", ["paper/paper.tex", "notes.tex"])).toMatch(/top of paper\/sections\/x\.tex.*% !TEX root = \.\.\/paper\.tex$/);
+    expect(rootAdvice("x.tex", [])).toMatch(/% !TEX root = main\.tex$/);
+  });
+
+  it("compiles in the document's folder, its PDF there", () => {
+    expect(LATEX_TYPESETTER.outputs("main.tex")).toEqual(["stet-build/main.pdf", "stet-build/main.synctex.gz"]);
+    expect(LATEX_TYPESETTER.outputs("paper/paper.tex")).toEqual(["paper/stet-build/paper.pdf", "paper/stet-build/paper.synctex.gz"]);
+  });
+
+  it("refuses a configured document whose name starts with '-', in a folder too", () => {
+    const cfg = defaultConfig("main");
+    expect(() => validateConfig({ ...cfg, preview: { ...cfg.preview, rootFile: "paper/-x.tex" } })).toThrow(/rootFile/);
+    expect(validateConfig({ ...cfg, preview: { ...cfg.preview, rootFile: "paper/paper.tex" } }).preview.rootFile).toBe("paper/paper.tex");
+  });
+});
+
 describe("the preview builder and the typesetter it is given (core profile review db49f7d, 1–4)", () => {
   const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
   /** A typesetter that compiles in JavaScript: its PDF in `out/`, and every change without a place on the page. */
@@ -506,9 +600,10 @@ describe("the preview builder and the typesetter it is given (core profile revie
     expect((await b.preview(request(base))).status).toBe("no-spot");
     expect([...seen[0]!.keys()]).toEqual(["src/main.demo"]);
     const { readFileSync, existsSync } = await import("node:fs");
-    const build = JSON.parse(readFileSync(join(root, `${base}-ab12`, "base", "build.json"), "utf8"));
+    const doc = `base-${sha256("src/main.demo").slice(0, 12)}`;
+    const build = JSON.parse(readFileSync(join(root, `${base}-ab12`, doc, "build.json"), "utf8"));
     expect(build.pdf).toBe("out/main.pdf");
-    expect(existsSync(join(root, `${base}-ab12`, "base", "src", build.pdf))).toBe(true);
+    expect(existsSync(join(root, `${base}-ab12`, doc, "src", build.pdf))).toBe(true);
   });
 
   it("never takes another identity's build for its own", async () => {
@@ -592,6 +687,104 @@ describe("what a preview builds with: the changes accepted with it, in any file 
         .changes.map((c) => c.file)
         .sort(),
     ).toEqual(["main.tex", "refs.bib"]);
+  });
+
+  it("builds each change in its own document: one build per document, the file's folder and comment followed", async () => {
+    const DOC = (body: string) => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    const files = {
+      "paper/paper.tex": DOC("\\input{sections/intro}"),
+      "paper/sections/intro.tex": "% !TEX root = ../paper.tex\nIntro.\n",
+      "notes.tex": DOC("Notes."),
+      "shared.tex": "Shared.\n",
+      "a.tex": DOC("\\input{shared}"),
+    };
+    const { stet, repo } = await setup(files);
+    const base = git(repo, "rev-parse", "HEAD");
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
+    const compiled: string[] = [];
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const ts = {
+      ...LATEX.typesetter!,
+      compile: async (_run: unknown, work: string, root: string) => {
+        compiled.push(root);
+        await mkdir(join(work, "out"), { recursive: true });
+        await writeFile(join(work, "out", "x.pdf"), "%PDF-1.4\n");
+        return { pdf: join(work, "out", "x.pdf"), log: "" };
+      },
+      noSpot: () => true,
+    };
+    const b = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, { ...LATEX, typesetter: ts }, "ab");
+    const req = (file: string, key: string) => ({
+      base,
+      key,
+      target: 0,
+      changes: [{ file, baseText: (files as Record<string, string>)[file]!, eol: "lf" as const, range: { start: 0, end: 0 }, newText: "%" }],
+    });
+    expect((await b.preview(req("paper/sections/intro.tex", "1.1-a"))).status).toBe("no-spot");
+    expect((await b.preview(req("notes.tex", "1.2-a"))).status).toBe("no-spot");
+    expect((await b.preview(req("paper/paper.tex", "1.3-a"))).status).toBe("no-spot"); // the paper's build again
+    expect(compiled).toEqual(["paper/paper.tex", "notes.tex"]);
+    // Read by a.tex only: that one.
+    expect((await b.preview(req("shared.tex", "1.4-a"))).status).toBe("no-spot");
+    expect(compiled.at(-1)).toBe("a.tex");
+  });
+
+  it("says which file it can't place, with the documents to choose from; and follows a root comment the reviewer just added", async () => {
+    const DOC = (body: string) => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    const { stet, repo } = await setup({ "x/paper.tex": DOC("\\input{y}"), "x/report.tex": DOC("\\input{y}"), "x/y.tex": "Text.\n" });
+    const base = git(repo, "rev-parse", "HEAD");
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
+    const compiled: string[] = [];
+    const ts = {
+      ...LATEX.typesetter!,
+      compile: async (_run: unknown, _work: string, root: string) => {
+        compiled.push(root);
+        return { pdf: null, log: "" };
+      },
+    };
+    const b = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, { ...LATEX, typesetter: ts }, "ab");
+    const req = {
+      base,
+      key: "1.1-a",
+      target: 0,
+      changes: [{ file: "x/y.tex", baseText: "Text.\n", eol: "lf" as const, range: { start: 0, end: 4 }, newText: "Words" }],
+    };
+    const r = await b.preview(req);
+    expect(r).toMatchObject({ status: "unavailable", file: "x/y.tex", documents: ["x/paper.tex", "x/report.tex"] });
+    expect(r.status === "unavailable" && r.message).toMatch(
+      /can't tell which document x\/y\.tex belongs to.*2 documents include it \(x\/paper\.tex, x\/report\.tex\)/,
+    );
+    expect(r.status === "unavailable" && r.fix).toMatch(/top of x\/y\.tex.*% !TEX root = paper\.tex.*Choose document…/s);
+    expect(compiled).toEqual([]);
+    // Not kept: the line added in the reviewer's copy counts at once.
+    const again = await b.preview({ ...req, current: "% !TEX root = report.tex\nText.\n" });
+    expect(again.status).toBe("failed");
+    expect(compiled).toEqual(["x/report.tex"]);
+  });
+
+  it("says when no document includes the file, offering every document", async () => {
+    const DOC = `\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n`;
+    const { stet, repo } = await setup({ "paper.tex": DOC, "report.tex": DOC, "loose.tex": "Loose.\n" });
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
+    const b = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, LATEX, "ab");
+    const r = await b.preview({
+      base: git(repo, "rev-parse", "HEAD"),
+      key: "1.1-a",
+      target: 0,
+      changes: [{ file: "loose.tex", baseText: "Loose.\n", eol: "lf" as const, range: { start: 0, end: 5 }, newText: "Free" }],
+    });
+    expect(r).toMatchObject({ status: "unavailable", file: "loose.tex", documents: ["paper.tex", "report.tex"] });
+    expect(r.status === "unavailable" && r.message).toMatch(/None of the project's 2 documents includes it \(paper\.tex, report\.tex\)/);
+  });
+
+  it("keeps the document the reviewer chooses for the project, only a source file that is there", async () => {
+    const { stet } = await setup({ "main.tex": PAPER, "notes.tex": PAPER, "refs.bib": "@misc{a}\n" });
+    await expect(stet.setPreviewRoot("refs.bib")).rejects.toThrow(/isn't one of the document's \.tex files/);
+    await expect(stet.setPreviewRoot("missing.tex")).rejects.toThrow(/isn't in the project/);
+    await stet.setPreviewRoot("notes.tex");
+    expect((await stet.config()).preview.rootFile).toBe("notes.tex");
+    await stet.setPreviewRoot(null);
+    expect((await stet.config()).preview.rootFile).toBeNull();
   });
 
   it("applies whole files in the build: added, deleted", async () => {

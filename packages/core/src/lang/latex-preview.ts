@@ -245,15 +245,101 @@ export function detectEngine(rootText: string): "pdflatex" | "xelatex" | "lualat
 
 const isDocument = (t: string) => /\\documentclass/.test(t) && /\\begin\s*\{document\}/.test(t);
 
-/** The document to compile: `rootFile`, else `main.tex`, else the one top-level document. Null if unclear. */
-export function detectRoot(files: Map<string, string>, rootFile: string | null): string | null {
-  if (rootFile) return files.has(rootFile) ? rootFile : null;
+/**
+ * A file name that never reaches latexmk or TeX as an option: neither the path nor its last part
+ * (latexmk -cd runs TeX on that) starts with "-" (security report 5e4c6af, S18).
+ */
+const safeRoot = (p: string) => !p.startsWith("-") && !posix.basename(p).startsWith("-");
+
+/** `ref` as named in `from` (relative to its folder), as a path in the project; null if it leads out. */
+function inProject(from: string, ref: string): string | null {
+  const p = posix.normalize(posix.join(posix.dirname(from), ref.trim().replace(/^"(.*)"$/, "$1")));
+  return p.startsWith("../") || p === ".." || p.startsWith("/") ? null : p;
+}
+
+/** The text without comments (a `%` not escaped, to the line's end). */
+const uncommented = (t: string) => t.replace(/(^|[^\\])%.*$/gm, "$1");
+
+/** `% !TEX root = ../paper.tex` (TeXShop, TeXstudio, LaTeX Workshop): the file it names, relative to the file. */
+const ROOT_COMMENT = /^[ \t]*%[ \t]*![ \t]*TeX[ \t]+root[ \t]*=[ \t]*(.+?)[ \t]*$/im;
+
+/** The document a `% !TEX root` comment in `file` names, followed when that file names another; null without one. */
+function rootComment(files: Map<string, string>, file: string): string | null {
+  let at = file;
+  for (let hops = 0; hops < 8; hops++) {
+    const m = ROOT_COMMENT.exec(files.get(at) ?? "");
+    if (!m) return at === file ? null : at;
+    let next = inProject(at, m[1]!);
+    if (next && !files.has(next) && files.has(`${next}.tex`)) next = `${next}.tex`;
+    if (!next || !files.has(next) || next === at) return at === file ? null : at;
+    at = next;
+  }
+  return at;
+}
+
+/** Commands that read another file: `\input{x}`, `\include{x}`, `\subfile{x}`; `\import{dir/}{x}` and `\subimport`. */
+const READS = /\\(?:input|include|subfile|InputIfFileExists)\s*\{([^}]+)\}|\\(?:sub)?(?:import|inputfrom|includefrom)\*?\s*\{([^}]*)\}\s*\{([^}]+)\}/g;
+
+/** Whether document `doc` reads `file`, through the files it reads (paths from its folder, or the reading file's). */
+function reads(files: Map<string, string>, doc: string, file: string): boolean {
+  const seen = new Set([doc]);
+  const todo = [doc];
+  while (todo.length) {
+    const from = todo.pop()!;
+    for (const m of uncommented(files.get(from) ?? "").matchAll(READS)) {
+      const ref = m[1] ?? `${m[2]!.replace(/\/?$/, "/")}${m[3]}`;
+      for (const base of new Set([doc, from])) {
+        let p = inProject(base, ref);
+        if (p && !files.has(p) && files.has(`${p}.tex`)) p = `${p}.tex`;
+        if (!p || !files.has(p) || seen.has(p)) continue;
+        if (p === file) return true;
+        seen.add(p);
+        todo.push(p);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The documents a change to `file` may be shown in: those that are it or read it; without `file`, every document of the
+ * project (a file with `\documentclass` and `\begin{document}`). For the reviewer to choose from.
+ */
+export function documents(files: Map<string, string>, file?: string): string[] {
+  const all = [...files]
+    .filter(([p, t]) => p.endsWith(".tex") && safeRoot(p) && isDocument(t))
+    .map(([p]) => p)
+    .sort();
+  return file === undefined ? all : all.filter((d) => d === file || reads(files, d, file));
+}
+
+/**
+ * The document to compile for a change to `file`: the one its `% !TEX root` comment names, the
+ * file itself if it is a document, the one document that reads it; else `rootFile`, `main.tex`,
+ * or the one top-level document. Null if unclear (several documents read it, say).
+ */
+export function detectRoot(files: Map<string, string>, rootFile: string | null, file?: string): string | null {
+  if (file !== undefined && files.has(file)) {
+    const named = rootComment(files, file);
+    if (named) return safeRoot(named) ? named : null;
+    if (isDocument(files.get(file)!) && safeRoot(file)) return file;
+    const docs = documents(files).filter((d) => reads(files, d, file));
+    if (docs.length === 1) return docs[0]!;
+    if (rootFile && docs.includes(rootFile)) return rootFile;
+    if (docs.length > 1) return null;
+  }
+  if (rootFile) return files.has(rootFile) && safeRoot(rootFile) ? rootFile : null;
   const main = files.get("main.tex");
   if (main !== undefined && isDocument(main)) return "main.tex";
-  // A name starting with "-" would reach latexmk as an option, not a file: never taken (security
-  // report 5e4c6af, S18; the configured rootFile refuses such names too).
-  const top = [...files].filter(([p, t]) => !p.includes("/") && !p.startsWith("-") && p.endsWith(".tex") && isDocument(t)).map(([p]) => p);
+  const top = [...files].filter(([p, t]) => !p.includes("/") && safeRoot(p) && p.endsWith(".tex") && isDocument(t)).map(([p]) => p);
   return top.length === 1 ? top[0]! : null;
+}
+
+/** How to say which document `file` belongs to, in the file itself (`docs`: the candidates, the nearest for the example). */
+export function rootAdvice(file: string, docs: string[]): string {
+  const dir = posix.dirname(file);
+  const near = [...docs].sort((a, b) => posix.relative(dir, a).split("/").length - posix.relative(dir, b).split("/").length || (a < b ? -1 : 1))[0];
+  return `Add a line naming it at the top of ${file}, with the path from that file to the document: % !TEX root = ${near ? posix.relative(dir, near) : "main.tex"}`;
 }
 
 /** Compile `root` in `work` with latexmk; the PDF path, or null with the log. */
@@ -265,6 +351,9 @@ async function compile(run: RunIsolated, work: string, root: string, cfg: Previe
     // when the author compiles it), and so its previews. Errors are reported next to them.
     "latexmk",
     "-norc",
+    // In the document's own folder, as its author compiles it: a document in a subfolder reads
+    // its chapters from there (\input{sections/intro}).
+    "-cd",
     flag,
     "-f",
     "-interaction=nonstopmode",
@@ -273,9 +362,10 @@ async function compile(run: RunIsolated, work: string, root: string, cfg: Previe
     "-outdir=stet-build",
     root,
   ]);
+  const out = join(work, posix.dirname(root), "stet-build");
   const stem = posix.basename(root).replace(/\.tex$/i, "");
-  const pdf = join(work, "stet-build", `${stem}.pdf`);
-  const log = await readFile(join(work, "stet-build", `${stem}.log`), "utf8").catch(() => r.stdout + r.stderr);
+  const pdf = join(out, `${stem}.pdf`);
+  const log = await readFile(join(out, `${stem}.log`), "utf8").catch(() => r.stdout + r.stderr);
   return existsSync(pdf) ? { pdf, log } : { pdf: null, log: log || r.stdout + r.stderr };
 }
 
@@ -423,11 +513,13 @@ export const LATEX_TYPESETTER: Typesetter = {
     return [check];
   },
   buildEnv,
-  detectRoot: (files, cfg) => detectRoot(files, cfg.rootFile),
+  detectRoot: (files, cfg, file) => detectRoot(files, cfg.rootFile, file),
+  documents,
+  rootAdvice,
   compile,
   outputs: (root) => {
     const stem = posix.basename(root).replace(/\.tex$/i, "");
-    return ["pdf", "synctex.gz"].map((ext) => `stet-build/${stem}.${ext}`);
+    return ["pdf", "synctex.gz"].map((ext) => posix.join(posix.dirname(root), "stet-build", `${stem}.${ext}`));
   },
   // The main file's preamble: SyncTeX would point at the first text instead.
   noSpot: (text, offset, isRoot) => {

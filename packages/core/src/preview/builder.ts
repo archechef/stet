@@ -79,7 +79,11 @@ export type PreviewResult =
   | { status: "no-spot"; message: string }
   /** No PDF: with the change (`change`), or already without it (`base`). */
   | { status: "failed"; message: string; log: string; cause?: "base" | "change"; missing?: Missing; typesetter?: string }
-  | { status: "unavailable"; message: string; fix?: string };
+  /**
+   * No preview: previews aren't set up, or (with `documents`) Stet can't tell which document the
+   * change's `file` belongs to; `documents`: those to choose from (`preview.rootFile`).
+   */
+  | { status: "unavailable"; message: string; fix?: string; file?: string; documents?: string[] };
 
 /**
  * Files the build couldn't find (LaTeX: `dsfont.sty`), and whether installing the preview image's extra fonts
@@ -139,6 +143,11 @@ export interface PreviewRequest {
   target: number;
   /** Files the changes shown with it add, delete or rename (an added chapter its \include needs). */
   files?: PreviewFile[];
+  /**
+   * The reviewer's text of the shown change's file now, when it differs from the base: a line
+   * naming its document (LaTeX's `% !TEX root`) counts before it is committed.
+   */
+  current?: string;
 }
 
 const NO_SPOT: PreviewResult = {
@@ -150,7 +159,11 @@ const RESOLUTION = 200; // dpi of the rendered region: sharp enough to zoom in
 
 const PAGE_RESOLUTION = 170; // dpi of whole pages in the page viewer
 
-const KEEP_BASES = 3;
+/** Builds kept: one per base commit and document (a project may have several documents). */
+const KEEP_BASES = 4;
+
+/** Source files read per base commit, kept in memory to choose each change's document. */
+const KEEP_SOURCES = 3;
 
 /** Compiled documents kept per base: the next change of the same linked part or round reuses one. */
 const KEEP_DOCS = 3;
@@ -158,6 +171,8 @@ const KEEP_DOCS = 3;
 /** Builds previews for one project, with a cache under `root` (`<store>/previews`). */
 export class PreviewBuilder {
   private readonly building = new Map<string, Promise<unknown>>();
+  /** The source files of recent base commits, with their text (`sourcesAt`). */
+  private readonly sources = new Map<string, Promise<Map<string, string>>>();
   /** Compiled documents a preview is reading now: never pruned under it. */
   private readonly inUse = new Set<string>();
   private readonly ts: Typesetter;
@@ -197,13 +212,20 @@ export class PreviewBuilder {
     if (!/^[0-9a-f]{40,64}$/.test(req.base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(req.key)) {
       return { status: "unavailable", message: "This change's record looks damaged; no preview." };
     }
+    // The document this change is in: the build, its pages and the preview are that document's.
+    const target = req.changes[req.target]!;
+    const files = await this.sourcesAt(req.base);
+    const seen = req.current !== undefined && files.has(target.file) ? new Map(files).set(target.file, req.current) : files;
+    const root = this.ts.detectRoot(seen, this.cfg, target.file);
+    if (!root) return this.noDocument(target.file, seen);
+    const doc = docKey(root);
     const baseDir = this.baseDir(req.base);
-    const itemDir = join(baseDir, "items", req.key);
+    const itemDir = join(baseDir, "items", `${req.key}-${doc}`);
     const cached = await this.cachedResult(itemDir);
     const r =
       cached ??
       (await this.once(itemDir, async () => {
-        const base = await this.once(join(baseDir, "base"), () => this.buildBase(req.base, baseDir));
+        const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root));
         const result = await this.buildItem(req, base, baseDir, itemDir);
         await mkdir(itemDir, { recursive: true });
         await replaceFile(join(itemDir, "result.json"), JSON.stringify(result));
@@ -211,6 +233,82 @@ export class PreviewBuilder {
       }));
     if (opts.pages && r.status === "ready" && !r.pages) return this.once(`${itemDir}#pages`, () => this.addPages(req, r, baseDir, itemDir));
     return r;
+  }
+
+  /** No preview, as Stet can't tell which document `file` is in: what to do about it, and the documents to choose from. */
+  private noDocument(file: string, files: Map<string, string>): PreviewResult {
+    const including = this.ts.documents?.(files, file) ?? [];
+    const all = this.ts.documents?.(files) ?? [];
+    const documents = including.length ? including : all;
+    const inFile = this.ts.rootAdvice?.(file, documents);
+    const list = (xs: string[]) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ", …" : ""}`;
+    const which = !all.length
+      ? "Stet found no document in the project to compile."
+      : including.length > 1
+        ? `${including.length} documents include it (${list(including)}).`
+        : including.length
+          ? ""
+          : `None of the project's ${all.length} document${all.length > 1 ? "s" : ""} includes it (${list(all)}).`;
+    return {
+      status: "unavailable",
+      message: `Stet can't tell which document ${file} belongs to, so it can't show this change in the PDF. ${which}`.trim(),
+      fix:
+        (inFile ? `${inFile}. Or choose` : "Choose") +
+        ` one document for the whole project: in VS Code, Choose document… below; elsewhere, "rootFile" under "preview" in .git/stet/config.json (e.g. "${documents[0] ?? this.ts.rootHint}").`,
+      file,
+      documents,
+    };
+  }
+
+  /**
+   * The typesetter's source files at `base` (paths from the project's top) with their text, read
+   * from git without checking anything out: to choose a change's document before building.
+   */
+  private sourcesAt(base: string): Promise<Map<string, string>> {
+    let p = this.sources.get(base);
+    if (!p) {
+      p = this.readSources(base);
+      this.sources.set(base, p);
+      p.catch(() => this.sources.delete(base));
+      for (const k of [...this.sources.keys()].slice(0, Math.max(0, this.sources.size - KEEP_SOURCES))) this.sources.delete(k);
+    }
+    return p;
+  }
+
+  private async readSources(base: string): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const listed = (await this.repo.run(["ls-tree", "-r", "-z", "-l", "--full-tree", base])).split("\0").filter(Boolean);
+    const want: { path: string; sha: string }[] = [];
+    for (const line of listed) {
+      const m = /^(\d+) blob ([0-9a-f]+)\s+(\d+)\t(.*)$/s.exec(line);
+      if (!m || m[1] === "120000" || Number(m[3]) >= 4_000_000) continue;
+      const path = m[4]!;
+      // As the build's own reading of its tree: folders starting with "." left out.
+      if (
+        path
+          .split("/")
+          .slice(0, -1)
+          .some((d) => d.startsWith(".")) ||
+        !this.ts.source.test(path)
+      )
+        continue;
+      want.push({ path, sha: m[2]! });
+    }
+    if (!want.length) return out;
+    const r = await this.repo.runRaw(["cat-file", "--batch"], { input: `${want.map((w) => w.sha).join("\n")}\n` });
+    let at = 0;
+    for (const w of want) {
+      const nl = r.stdout.indexOf(10, at);
+      if (nl < 0) break;
+      const size = Number(/ blob (\d+)$/.exec(r.stdout.subarray(at, nl).toString("utf8"))?.[1] ?? -1);
+      if (size < 0) {
+        at = nl + 1; // missing
+        continue;
+      }
+      out.set(w.path, r.stdout.subarray(nl + 1, nl + 1 + size).toString("utf8"));
+      at = nl + 1 + size + 1;
+    }
+    return out;
   }
 
   /** A built result of this change's folder, if it is there and points only into it. */
@@ -234,19 +332,25 @@ export class PreviewBuilder {
     const now = await this.cachedResult(itemDir);
     if (now?.status === "ready" && now.pages) return now; // another caller was first
     const draft = await readJson<PageDraft>(join(itemDir, "pages.json"));
-    if (!draft || !Number.isInteger(draft.after?.page) || (draft.before && !Number.isInteger(draft.before.page))) return r;
+    if (!draft || !Number.isInteger(draft.after?.page) || (draft.before && !Number.isInteger(draft.before.page)) || !isDocKey(draft.doc)) return r;
     try {
-      const base = await readFile(join(baseDir, "base", "build.json"), "utf8").then((t) => JSON.parse(t) as { pdf: string | null });
+      const base = await readFile(join(baseDir, `base-${draft.doc}`, "build.json"), "utf8").then((t) => JSON.parse(t) as { pdf: string | null });
       // The two pages at once.
       const [afterFile, beforeFile] = await Promise.all([
         this.renderPage(itemDir, "after.pdf", draft.after.page, join(itemDir, "pages", `after-${draft.after.page}.png`)),
         draft.before && base.pdf && safeRel(base.pdf)
-          ? this.renderPage(join(baseDir, "base", "src"), base.pdf, draft.before.page, join(baseDir, "pages", `${draft.before.page}.png`))
+          ? this.renderPage(
+              join(baseDir, `base-${draft.doc}`, "src"),
+              base.pdf,
+              draft.before.page,
+              join(baseDir, `pages-${draft.doc}`, `${draft.before.page}.png`),
+            )
           : null,
       ]);
       const after: PageSide = { ...draft.after, file: afterFile };
       const before: PageSide | null = draft.before && beforeFile ? { ...draft.before, file: beforeFile } : null;
-      const full: PreviewResult = { ...r, pages: { base: req.base, key: req.key, after, before } };
+      // The key of this change's folder, which names its document too: other pages are asked for by it.
+      const full: PreviewResult = { ...r, pages: { base: req.base, key: basename(itemDir), after, before } };
       await replaceFile(join(itemDir, "result.json"), JSON.stringify(full));
       return full;
     } catch {
@@ -269,9 +373,9 @@ export class PreviewBuilder {
     return p;
   }
 
-  /** Export and compile the base once per base commit. */
-  private async buildBase(base: string, baseDir: string): Promise<{ dir: string; root: string | null; pdf: string | null; log: string }> {
-    const dir = join(baseDir, "base");
+  /** Export and compile the base once per base commit and document (`root`). */
+  private async buildBase(base: string, baseDir: string, root: string): Promise<{ dir: string; root: string; pdf: string | null; log: string }> {
+    const dir = join(baseDir, `base-${docKey(root)}`);
     const done = join(dir, "build.json");
     const prior = await readJson(done);
     if (prior) return { dir, ...prior };
@@ -280,17 +384,9 @@ export class PreviewBuilder {
     const tmp = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
     try {
       await this.exportTree(base, join(tmp, "src"));
-      const files = await this.sourceFiles(join(tmp, "src"));
-      const root = this.ts.detectRoot(files, this.cfg);
-      let pdf: string | null = null;
-      let log = "";
-      if (root) {
-        const r = await this.ts.compile(this.run, join(tmp, "src"), root, this.cfg);
-        // Where the typesetter put it, relative to the tree (core profile review db49f7d, 3).
-        pdf = r.pdf && pdfIn(join(tmp, "src"), r.pdf);
-        log = r.log;
-      }
-      const info = { root, pdf, log };
+      const r = await this.ts.compile(this.run, join(tmp, "src"), root, this.cfg);
+      // Where the typesetter put it, relative to the tree (core profile review db49f7d, 3).
+      const info = { root, pdf: r.pdf && pdfIn(join(tmp, "src"), r.pdf), log: r.log };
       await writeFile(join(tmp, "build.json"), JSON.stringify(info));
       await rename(tmp, dir).catch(async () => rm(tmp, { recursive: true, force: true })); // someone else was first
       const now = JSON.parse(await readFile(done, "utf8"));
@@ -302,17 +398,10 @@ export class PreviewBuilder {
 
   private async buildItem(
     req: PreviewRequest,
-    base: { dir: string; root: string | null; pdf: string | null; log: string },
+    base: { dir: string; root: string; pdf: string | null; log: string },
     baseDir: string,
     itemDir: string,
   ): Promise<PreviewResult> {
-    if (!base.root) {
-      return {
-        status: "unavailable",
-        message: "Stet couldn't tell which file is the document to compile.",
-        fix: `Set preview.rootFile in .git/stet/config.json (e.g. "${this.ts.rootHint}").`,
-      };
-    }
     if (!base.pdf) return this.failure("base", "Your document doesn't compile without this change either.", base.log);
     const target = req.changes[req.target]!;
     if (this.ts.noSpot(target.baseText, target.range.start, target.file === base.root)) return NO_SPOT;
@@ -384,7 +473,7 @@ export class PreviewBuilder {
     // Never the marks of an earlier build of this folder.
     await rm(join(itemDir, "pages.json"), { force: true });
     const draft = await this.pageDraft(itemDir, afterAt, base, beforeAt).catch(() => null);
-    if (draft) await replaceFile(join(itemDir, "pages.json"), JSON.stringify(draft));
+    if (draft) await replaceFile(join(itemDir, "pages.json"), JSON.stringify({ ...draft, doc: docKey(base.root) }));
     await utimes(baseDir, new Date(), new Date()).catch(() => undefined);
     // Errors only this version has: the PDF is there, but the reviewer should know.
     const known = new Set(this.ts.errorsOf(base.log));
@@ -415,7 +504,7 @@ export class PreviewBuilder {
   private async compiledDoc(
     req: PreviewRequest,
     files: Map<string, string>,
-    base: { dir: string; root: string | null },
+    base: { dir: string; root: string },
     baseDir: string,
   ): Promise<{ dir: string; pdf: string | null; log: string }> {
     const eolOf = (file: string) => req.changes.find((c) => c.file === file)!.eol;
@@ -423,7 +512,7 @@ export class PreviewBuilder {
       ...[...files].map(([file, text]) => ({ file, text: fromLf(text, eolOf(file)) as string | null })),
       ...(req.files ?? []).map((f) => ({ file: f.file, text: f.text === null ? null : fromLf(f.text, f.eol) })),
     ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-    const id = sha256(JSON.stringify(written.map((w) => [w.file, w.text]))).slice(0, 24);
+    const id = sha256(JSON.stringify([base.root, ...written.map((w) => [w.file, w.text])])).slice(0, 24);
     // The tree in `src/`, what came of it in `build.json` beside it: out of reach of the
     // programs that run in the tree later (finding a change on the page), as for the base.
     const dir = join(baseDir, "docs", id);
@@ -443,12 +532,12 @@ export class PreviewBuilder {
         await mkdir(tmp, { recursive: true });
         await cp(join(base.dir, "src"), work, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
         // The base's PDF must not pass for this build's if this one produces none.
-        for (const out of this.ts.outputs(base.root!)) await rm(join(work, out), { force: true });
+        for (const out of this.ts.outputs(base.root)) await rm(join(work, out), { force: true });
         for (const w of written) {
           if (w.text === null) await rm(join(work, w.file), { force: true });
           else await writeInside(work, w.file, w.text);
         }
-        const built = await this.ts.compile(this.run, work, base.root!, this.cfg);
+        const built = await this.ts.compile(this.run, work, base.root, this.cfg);
         const info = { pdf: built.pdf ? pdfIn(work, built.pdf) : null, log: built.log };
         await writeFile(join(tmp, "build.json"), JSON.stringify(info));
         // A folder of an older layout is built again; another process may have been first, with
@@ -513,12 +602,15 @@ export class PreviewBuilder {
       if (!info || n > info.count) return null;
       return { file: await this.renderPage(itemDir, "after.pdf", n, join(itemDir, "pages", `after-${n}.png`)), width: info.width, height: info.height };
     }
-    const build = await readJson<{ pdf: string | null }>(join(baseDir, "base", "build.json"));
+    // The document the preview was built in, as its page view recorded.
+    const doc = (await readJson<{ doc?: unknown }>(join(itemDir, "pages.json")))?.doc;
+    if (!isDocKey(doc)) return null;
+    const build = await readJson<{ pdf: string | null }>(join(baseDir, `base-${doc}`, "build.json"));
     if (!build?.pdf || !safeRel(build.pdf)) return null;
-    const work = join(baseDir, "base", "src");
+    const work = join(baseDir, `base-${doc}`, "src");
     const info = await this.pdfInfo(work, build.pdf, n);
     if (!info || n > info.count) return null;
-    return { file: await this.renderPage(work, build.pdf, n, join(baseDir, "pages", `${n}.png`)), width: info.width, height: info.height };
+    return { file: await this.renderPage(work, build.pdf, n, join(baseDir, `pages-${doc}`, `${n}.png`)), width: info.width, height: info.height };
   }
 
   private async pdfInfo(work: string, pdfRel: string, page: number): Promise<{ count: number; width: number; height: number } | null> {
@@ -667,21 +759,6 @@ export class PreviewBuilder {
     await rm(index, { force: true });
   }
 
-  /** The typesetter's source files below `dir` (relative paths, forward slashes) and their text. */
-  private async sourceFiles(dir: string, rel = "", out = new Map<string, string>()): Promise<Map<string, string>> {
-    for (const e of await readdir(join(dir, rel), { withFileTypes: true })) {
-      const p = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        if (!e.name.startsWith(".")) await this.sourceFiles(dir, p, out);
-      } else if (e.isFile() && this.ts.source.test(p) && (await stat(join(dir, p))).size < 4_000_000) {
-        // The path from the project's top, as everywhere else the source pattern is matched (core
-        // profile review db49f7d, 4).
-        out.set(p, await readFile(join(dir, p), "utf8"));
-      }
-    }
-    return out;
-  }
-
   /** Keep the builds of the newest few base commits. */
   private async prune(current: string): Promise<void> {
     const dirs = await readdir(this.root, { withFileTypes: true }).catch(() => []);
@@ -737,7 +814,13 @@ interface Region {
 interface PageDraft {
   after: Omit<PageSide, "file">;
   before: Omit<PageSide, "file"> | null;
+  /** The document's key (`docKey`): where its base build and page images are. */
+  doc?: string;
 }
+
+/** A document's key in the cache: its base build is `base-<key>`, its page images `pages-<key>`. */
+const docKey = (root: string) => sha256(root).slice(0, 12);
+const isDocKey = (k: unknown): k is string => typeof k === "string" && /^[0-9a-f]{12}$/.test(k);
 
 /** A change in one version's text: its text, and some text on either side. */
 interface Span3 {

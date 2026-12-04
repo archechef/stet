@@ -1271,6 +1271,11 @@ export class Stet {
     return this.draftOps.clearDraft(...a);
   }
 
+  /** {@link Previews.setPreviewRoot} */
+  setPreviewRoot(...a: Parameters<Previews["setPreviewRoot"]>): ReturnType<Previews["setPreviewRoot"]> {
+    return this.previewOps.setPreviewRoot(...a);
+  }
+
   /** {@link Previews.previewPage} */
   previewPage(...a: Parameters<Previews["previewPage"]>): ReturnType<Previews["previewPage"]> {
     return this.previewOps.previewPage(...a);

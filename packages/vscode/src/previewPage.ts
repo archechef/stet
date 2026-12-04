@@ -96,7 +96,11 @@ export function previewPage({ item, result: r, rendered, img, inCache, cspSource
   else {
     const setup = /\bsetup\b/i.test(r.fix ?? "");
     body =
-      `<p>${html(r.message)}</p>` + (r.fix ? `<p class="muted">${html(r.fix)}</p>` : "") + (setup ? `<button id="setup">Set up PDF previews</button>` : "");
+      `<p>${html(r.message)}</p>` +
+      (r.fix ? `<p class="muted">${html(r.fix)}</p>` : "") +
+      (setup ? `<button id="setup">Set up PDF previews</button>` : "") +
+      // Stet can't tell which document the change is in: the reviewer chooses (preview.rootFile).
+      ("documents" in r && r.documents?.length ? `<button id="root">Choose document…</button>` : "");
   }
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource}; style-src ${cspSource}; script-src 'nonce-${nonce}';">

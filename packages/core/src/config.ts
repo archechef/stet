@@ -191,7 +191,10 @@ export function validateConfig(cfg: StetConfig): StetConfig {
   const ts = documentProfile(cfg).typesetter;
   if (
     pv.rootFile !== null &&
-    (typeof pv.rootFile !== "string" || !/^(?!-)(?!.*\.\.)[\w./ -]+$/.test(pv.rootFile) || !ts?.source.test(pv.rootFile) || pv.rootFile.startsWith("/"))
+    (typeof pv.rootFile !== "string" ||
+      !/^(?!-)(?!.*\/-)(?!.*\.\.)[\w./ -]+$/.test(pv.rootFile) ||
+      !ts?.source.test(pv.rootFile) ||
+      pv.rootFile.startsWith("/"))
   )
     bad(`preview.rootFile '${pv.rootFile}' (one of the document's ${ts?.sourceName ?? "source files"} relative to the project, or null)`);
   // The engines are the language's: LaTeX's mean nothing to Typst.

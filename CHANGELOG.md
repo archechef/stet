@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Previews of projects with several documents:
+- **A change is previewed in the document its file belongs to,** where a project could have one: the one a `% !TEX root = ../paper.tex` line in the file names, the file itself if it is a document, or the one document that includes it (`\input`, `\include`, `\subfile`, `\import`; Typst's `#include` and `#import`). A project with a paper, notes and reports, each in its own folder, gets previews for all of them; `preview.rootFile` is only needed where a file doesn't say and several documents include it. A `% !TEX root` line you add counts at once, before it is committed.
+- **A document in a subfolder compiles,** in its own folder as you would compile it (`latexmk -cd`), where its `\input{sections/…}` wasn't found.
+- **When Stet can't tell, it says which file, and what to do:** add a `% !TEX root` line (with the path for that file), or pick the document from those it found with **Choose document…** in VS Code's preview panel. It said only "Stet couldn't tell which file is the document to compile" and named a config file.
+
 Fixes, from a bug hunt on 0.22.2:
 - **Finish review keeps a version you only staged.** A file staged (`git add`) in a version that is neither committed nor on disk was committed as it is on disk, and the staged version lost. Finish review now refuses, changes nothing, and says how to keep either version. A removal staged with the file kept (`git rm --cached`) counts too, also in agent workspaces, where submit, sync and archive treated it as nothing.
 - **Archive deletes only the work it showed you.** Work an agent did while the dialog was open, even in a file it named, was deleted with the folder. The archive now checks the workspace is as it was when you were asked, and asks again if not.

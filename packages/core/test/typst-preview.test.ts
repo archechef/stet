@@ -13,6 +13,7 @@ import { TYPST } from "../src/lang/index.js";
 import type { RunIsolated } from "../src/lang/profile.js";
 import {
   detectRoot,
+  documents,
   errorsOf,
   excerpt,
   inDefinition,
@@ -130,6 +131,24 @@ describe("Typst previews: the document", () => {
     );
     expect(detectRoot(files({ "a.typ": "", "b.typ": "" }), null)).toBeNull(); // two candidates: ask
     expect(detectRoot(files({ "-x.typ": "" }), null)).toBeNull();
+  });
+
+  it("is the document the changed file is in, in a project with several (feedback 2026-12-04)", () => {
+    const f = files({
+      "paper/main.typ": '#import "../lib/template.typ": *\n#include "ch/one.typ"',
+      "paper/ch/one.typ": "One.",
+      "report.typ": '#import "lib/template.typ": *\n#include "shared.typ"',
+      "slides.typ": '#include "shared.typ"',
+      "shared.typ": "Shared.",
+      "lib/template.typ": "",
+      "notes.typ": "Notes.",
+    });
+    expect(detectRoot(f, null, "paper/ch/one.typ")).toBe("paper/main.typ");
+    expect(detectRoot(f, null, "notes.typ")).toBe("notes.typ"); // nothing reads it: its own document
+    expect(detectRoot(f, null, "shared.typ")).toBeNull(); // read by two
+    expect(documents(f, "shared.typ")).toEqual(["report.typ", "slides.typ"]);
+    expect(detectRoot(f, "slides.typ", "shared.typ")).toBe("slides.typ");
+    expect(detectRoot(f, "notes.typ", "paper/ch/one.typ")).toBe("paper/main.typ");
   });
 
   it("compiles to stet-build, and only its PDF is a build's output", () => {

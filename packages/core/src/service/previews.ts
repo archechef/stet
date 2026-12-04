@@ -2,7 +2,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type StetConfig, validateConfig } from "../config.js";
-import { notFound } from "../errors.js";
+import { notFound, StetError } from "../errors.js";
 import { documentProfile, hasPdfPreview, type LanguageProfile } from "../lang/index.js";
 import type { SetupAction } from "../lang/profile.js";
 import { type Item, isLive, linkedRest } from "../model.js";
@@ -131,6 +131,13 @@ export class Previews {
     // bibliography entry a citation needs, the chapter its \include adds (core profile review db49f7d, 6).
     const together = (list: Item[]) => list.filter((i) => i.id !== item.id && i.baseCommit === item.baseCommit);
     const unit = isLive(item.status) ? together(linkedRest([item.id], await this.stet.lookupAround([item]))) : [];
+    // The reviewer's text of the file now: a line naming its document (% !TEX root) counts before it is committed.
+    const now = await this.stet
+      .workingView()
+      .read(item.file)
+      .catch(() => null);
+    const atBase = await this.stet.textAt(item.baseCommit, item.file);
+    const current = now && "text" in now && atBase && now.text !== atBase.text ? { current: now.text } : {};
     /** Changes a preview can't apply (binary files): named in its note. */
     const left = new Set<string>();
     const request = async (all: Item[], tag: string): Promise<PreviewRequest | null> => {
@@ -155,6 +162,7 @@ export class Previews {
         changes: changes as PreviewChange[],
         target: 0,
         ...(files.length ? { files } : {}),
+        ...current,
       };
     };
     const first = await request(unit, "");
@@ -208,6 +216,22 @@ export class Previews {
     const missing = left.size ? `Without ${[...left].join(", ")}: a preview can't include changes to binary files.` : "";
     const note = [best!.note, missing].filter(Boolean).join(" ");
     return note ? { ...r, note } : r;
+  }
+
+  /**
+   * The document previews compile when a change's own file doesn't say (`preview.rootFile`), or
+   * null to leave it to Stet. Previews built for another document are kept for it.
+   */
+  async setPreviewRoot(file: string | null): Promise<void> {
+    await this.stet.store.withLock(async () => {
+      const cfg = await this.stet.config();
+      const ts = documentProfile(cfg).typesetter;
+      if (file !== null) {
+        if (!ts?.source.test(file)) throw new StetError(`${file} isn't one of the document's ${ts?.sourceName ?? "source files"}.`);
+        if (!(await this.stet.workingView().read(file))) throw new StetError(`${file} isn't in the project.`);
+      }
+      await this.stet.store.saveConfig(validateConfig({ ...cfg, preview: { ...cfg.preview, rootFile: file } }));
+    });
   }
 
   /** Another page of a built preview (the page viewer scrolled on), or null. */
