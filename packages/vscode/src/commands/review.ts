@@ -24,6 +24,7 @@ import {
 import { ReviewFiles } from "../review.js";
 import { actionsTitle } from "../rows.js";
 import { editedPart, editFrame, noLinks, oneLine, toLf } from "../text.js";
+import { saveBoxWording } from "../wording.js";
 
 /** Longest change (one line) edited in an input box; that box shows about this many characters. */
 const SHORT_EDIT = 80;
@@ -595,12 +596,14 @@ export class ReviewCommands {
     // The input box shows one line of about 80 characters: anything longer is edited in a tab,
     // and the box can hand over to one (keeping what was typed).
     if (!start.includes("\n") && start.length <= SHORT_EDIT) {
+      const boxStart = start;
       const r = await this.editInBox(item, start);
       if (r === undefined) return;
       if (typeof r !== "string" && "save" in r) {
         // Your wording, kept for later; the change stays pending.
         await this.ext.run(p, async () => {
-          if (await p.stet.setDraft(item.id, r.save)) announce(`$(edit) Your wording for ${item.id} is saved; still pending: accept when ready`, 6000);
+          if (await saveBoxWording(p.stet, item.id, r.save, boxStart, (t) => vscode.env.clipboard.writeText(t)))
+            announce(`$(edit) Your wording for ${item.id} is saved; still pending: accept when ready`, 6000);
         });
         return;
       }

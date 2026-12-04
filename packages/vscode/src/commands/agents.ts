@@ -10,6 +10,7 @@ import {
   notifyMode,
   notifyTriggers,
   plural,
+  StetError,
 } from "@stet/core";
 import * as vscode from "vscode";
 import { announce } from "../announce.js";
@@ -181,14 +182,20 @@ export class AgentCommands {
 
   async archiveAgent(arg: unknown): Promise<void> {
     const a = await this.pickAgent(arg);
-    if (!a) return;
+    if (a) await this.archiveOne(a);
+  }
+
+  private async archiveOne(a: { project: Project; agent: Agent }): Promise<void> {
     const pending = a.project.snapshot.items.filter((i) => i.agent === a.agent.id && isLiveItem(i)).length;
     // Commits not submitted count too; a workspace that can't be checked is kept (release readiness 0d3e305, P1).
     let unchecked = "";
-    const unsubmitted = await a.project.stet.unsubmittedWork(a.agent).catch((e: unknown) => {
+    // Taken with a token of the workspace: deleting it is refused if anything changed while the
+    // dialog was open, even in a file it names (bug hunt v0.22.2, P1).
+    const snap = await a.project.stet.unsubmittedSnapshot(a.agent).catch((e: unknown) => {
       unchecked = e instanceof Error ? e.message.split("\n")[0]! : String(e);
       return null;
     });
+    const unsubmitted = snap?.work ?? null;
     // Keeping the folder comes first, so Enter never deletes anything.
     const { del, order } = archiveChoices(unsubmitted ? unsubmitted.length : null);
     const ok = await vscode.window.showWarningMessage(
@@ -209,9 +216,18 @@ export class AgentCommands {
     if (!ok) return;
     // Discarding only what the dialog named: work done while it was open is still checked for.
     const remove = ok === del;
+    let again = false;
     const r = await this.ext.run(a.project, () =>
-      a.project.stet.archiveAgent(a.agent.id, { removeWorktree: remove, discardUnsubmitted: remove && !!unsubmitted?.length }),
+      a.project.stet
+        .archiveAgent(a.agent.id, { removeWorktree: remove, discardUnsubmitted: remove && !!unsubmitted?.length && snap!.token })
+        .catch((e: unknown) => {
+          if (!(e instanceof StetError && e.code === "scope_changed")) throw e;
+          again = true;
+          return undefined;
+        }),
     );
+    // Changed while asked: asked again, about what is there now.
+    if (again) return this.archiveOne({ project: a.project, agent: a.project.snapshot.agents.find((x) => x.id === a.agent.id) ?? a.agent });
     if (r) {
       void vscode.window.showInformationMessage(
         `Archived ${a.agent.id}.` +

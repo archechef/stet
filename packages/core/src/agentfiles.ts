@@ -8,7 +8,8 @@
  * Filters, hooks, submodules and signing are switched off, since the agent chooses the files and
  * `.gitattributes` that git reads.
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StetError } from "./errors.js";
@@ -18,7 +19,7 @@ import type { Agent } from "./model.js";
 import { pathExists } from "./paths.js";
 import { inspect, replaceFile, writeInside } from "./safefs.js";
 import { isBinary, isSafeRepoPath } from "./text.js";
-import { WORKSPACE_EXCLUDES } from "./workspace.js";
+import { isWorkspaceFile, WORKSPACE_EXCLUDES } from "./workspace.js";
 import { verifyAgentWorktree } from "./worktree.js";
 
 export class AgentFiles {
@@ -128,11 +129,26 @@ export class AgentFiles {
         else {
           // An untracked file where `to` adds one: git would overwrite it.
           if (status === "A" && (await pathExists(join(this.agent.worktree, f)))) return null;
+          // A file (or link) where `to` needs a folder: git would replace it, an untracked file of
+          // the agent's with it (bug hunt v0.22.2, P1).
+          if ((await this.fileOnTheWay(f)) !== null) return null;
           plan.write.push(f);
         }
       }
       return plan;
     });
+  }
+
+  /** A folder on the way to `f` that is something else in the workspace (a file, a link), if any. */
+  private async fileOnTheWay(f: string): Promise<string | null> {
+    const parts = f.split("/");
+    for (let k = 1; k < parts.length; k++) {
+      const q = parts.slice(0, k).join("/");
+      const st = await lstat(join(this.agent.worktree, q)).catch(() => null);
+      if (!st) return null;
+      if (!st.isDirectory()) return q;
+    }
+    return null;
   }
 
   /** The agent's version of `f` with the change from `from` to `to` merged in; null on a conflict or a file that isn't text. */
@@ -221,15 +237,43 @@ export class AgentFiles {
     const base = rev ?? (await this.tip());
     return this.withIndex(async (git, env, index) => {
       await writeFile(index, own);
-      const cached = await git.tryRun(["diff-index", "--cached", "--name-only", "-z", base], { env });
+      const cached = await git.tryRun(["diff-index", "--cached", "--no-renames", "--name-status", "-z", base], { env });
       if (cached === null)
         throw new StetError(`Stet can't read the git index of the agent workspace ${this.agent.worktree}, so it can't tell what is staged there.`);
-      const staged = cached.split("\0").filter(Boolean);
-      if (!staged.length) return [];
+      const raw = cached.split("\0");
+      const staged = new Map<string, string>();
+      for (let k = 0; k + 1 < raw.length; k += 2) staged.set(raw[k + 1]!, raw[k]!);
+      if (!staged.size) return [];
       await git.tryRun(["update-index", "-q", "--refresh"], { env });
       const differ = new Set((await git.run(["diff-files", "--name-only", "-z"], { env })).split("\0").filter(Boolean));
-      return staged.filter((f) => differ.has(f));
+      const out: string[] = [];
+      // A removal staged with the file kept (git rm --cached): diff-files can't see a path the
+      // index no longer has, and a new index put the file back (bug hunt v0.22.2).
+      for (const [f, status] of staged) if (status === "D" ? await pathExists(join(this.agent.worktree, f)) : differ.has(f)) out.push(f);
+      return out;
     });
+  }
+
+  /**
+   * A token of everything `uncommitted` reports: the branch's tip, the workspace's files and their
+   * staged versions. It changes when any of them does, an edit to a file already reported
+   * included, so a confirmation can tell it was given for what is there now (bug hunt v0.22.2).
+   */
+  async fingerprint(): Promise<string> {
+    const tip = await this.tip();
+    const tree = await this.withIndex(async (git, env) => (await this.stage(git, env, tip)).tree);
+    const staged = await this.stagedOnly(tip);
+    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    const entries =
+      staged.length && own
+        ? await this.withIndex(async (git, env, index) => {
+            await writeFile(index, own);
+            return git.run(["ls-files", "-s", "-z", "--", ...staged], { env });
+          })
+        : "";
+    return createHash("sha256")
+      .update(`${tip}\n${tree}\n${staged.join("\0")}\n${entries}`)
+      .digest("hex");
   }
 
   /** Commit everything the agent changed onto its branch; returns the new tip (or the old one if nothing changed). */
@@ -238,9 +282,9 @@ export class AgentFiles {
     const staged = await this.stagedOnly(tip);
     if (staged.length)
       throw new StetError(
-        `${staged.join(", ")} ${staged.length > 1 ? "have" : "has"} a staged version (git add) that differs from the file, and Stet submits files as they are: ` +
+        `${staged.join(", ")} ${staged.length > 1 ? "have" : "has"} a staged version (git add) or removal (git rm --cached) that differs from the file, and Stet submits files as they are: ` +
           `submitting would lose that version. Keep the one you want: stage the file as it is (git add), or unstage it (git restore --staged); ` +
-          `to keep both, save the staged one first (git show :${staged[0]} > ${staged[0]}.staged).`,
+          `to keep both versions, save the staged one first (git show :${staged[0]} > ${staged[0]}.staged).`,
       );
     return this.withIndex(async (git, env, index) => {
       const { tree, changed } = await this.stage(git, env, tip);
@@ -250,6 +294,29 @@ export class AgentFiles {
       await this.publishIndex(index);
       return commit;
     });
+  }
+
+  /**
+   * Files of the workspace that `checkout(to)` would replace though git doesn't track them (ignored
+   * ones: `uncommitted` counts the others): where `to` adds a file, or needs a folder (bug hunt v0.22.2).
+   */
+  async checkoutBlockers(to: string): Promise<string[]> {
+    const from = await this.tip();
+    const raw = (await this.main.run(["diff-tree", "-r", "-z", "--no-renames", "--name-status", "--diff-filter=A", from, to])).split("\0");
+    const out: string[] = [];
+    for (let k = 0; k + 1 < raw.length; k += 2) {
+      const f = raw[k + 1]!;
+      // Stet's own files there (its settings, the inbox) are written again after a sync.
+      if (isWorkspaceFile(f)) continue;
+      if (await lstat(join(this.agent.worktree, f)).catch(() => null)) {
+        out.push(f);
+        continue;
+      }
+      // A tracked file that `to` makes a folder is git's to replace.
+      const q = await this.fileOnTheWay(f);
+      if (q && !(await this.main.blobId(from, q))) out.push(q);
+    }
+    return out;
   }
 
   /** Replace the workspace's files with `to` (the agent branch moves there). Local changes must be committed first. */

@@ -339,6 +339,33 @@ describe.runIf(hasJj)("Jujutsu: agent workspaces when jj rewrites their commits"
   });
 });
 
+describe.runIf(hasJj)("Jujutsu: a rewrite where the agent has an untracked file or folder (bug hunt v0.22.2, P1)", () => {
+  it("leaves the agent's untracked file where the rewrite adds a folder", async () => {
+    const { stet, repo } = await project();
+    await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    write(wt, "work", "The agent's file.\n");
+    write(repo, "work/new.md", "The reviewer's new file.\n");
+    jj(repo, "squash", "--into", "@-");
+    if (onBranch(wt)) return; // a jj that leaves the workspace on its branch: nothing for Stet to follow
+    await expect(stet.submit("a", { title: "two" })).rejects.toThrow(/Jujutsu rewrote its commits.*couldn't move/s);
+    expect(read(wt, "work")).toBe("The agent's file.\n");
+    expect(onBranch(wt)).toBeNull();
+  });
+
+  it("leaves the agent's untracked folder where the rewrite adds a file", async () => {
+    const { stet, repo } = await project();
+    await proposal(stet, "effective in practice", "effective in real use");
+    const wt = (await stet.store.getAgent("a"))!.worktree;
+    write(wt, "work/mine.md", "The agent's file.\n");
+    write(repo, "work", "The reviewer's new file.\n");
+    jj(repo, "squash", "--into", "@-");
+    if (onBranch(wt)) return;
+    await expect(stet.submit("a", { title: "two" })).rejects.toThrow(/Jujutsu rewrote its commits.*couldn't move/s);
+    expect(read(wt, "work/mine.md")).toBe("The agent's file.\n");
+  });
+});
+
 describe("setting up with git's HEAD detached", () => {
   it("says a commit is checked out, and how to go on", async () => {
     const dir = outsideDir();

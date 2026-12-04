@@ -130,6 +130,7 @@ export class Drafts {
         throw new StetError(
           `Your wording for ${it.id} changed in another view since this editor opened it; nothing was saved. ` +
             "Copy your text, close this editor and open the change again.",
+          { code: "scope_changed" },
         );
       if (lf === it.newText) delete it.draft;
       else it.draft = lf;

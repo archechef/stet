@@ -13,6 +13,7 @@ import { documentProfile } from "../lang/index.js";
 import {
   type Agent,
   type AgentKind,
+  beforeNoteDelivery,
   FEEDBACK_TYPES,
   type Item,
   type ItemStatus,
@@ -186,13 +187,19 @@ export class Agents {
    */
   async archiveAgent(
     id: string,
-    opts: { removeWorktree?: boolean; discardUnsubmitted?: boolean } = {},
+    opts: { removeWorktree?: boolean; discardUnsubmitted?: boolean | string } = {},
   ): Promise<{ agent: Agent; withdrawn: string[]; worktreeRemoved: boolean }> {
     return this.stet.store.withLock(async () => {
       const agent = await this.requireAgent(id);
       // Deleting the folder loses what the agent didn't submit: only when asked for.
       // Commits made since its last submit count too, and a workspace that can't be read is never
       // taken for a clean one: both deleted unsubmitted work (release readiness 0d3e305, P1).
+      // A token (`unsubmittedSnapshot`): only the work it was taken of is discarded, not what
+      // changed while the reviewer was asked (bug hunt v0.22.2, P1).
+      if (opts.removeWorktree && typeof opts.discardUnsubmitted === "string" && (await this.snapshotToken(agent)) !== opts.discardUnsubmitted)
+        throw new StetError(`${id}'s workspace changed since you were asked; nothing was archived or deleted. Look at its work again.`, {
+          code: "scope_changed",
+        });
       if (opts.removeWorktree && !opts.discardUnsubmitted) {
         const lost = await this.unsubmittedWork(agent).catch((e: unknown) => {
           throw new StetError(
@@ -346,6 +353,22 @@ export class Agents {
     return out;
   }
 
+  /**
+   * `unsubmittedWork`, with a token of the workspace taken before it is listed: pass the token to
+   * `archiveAgent` as `discardUnsubmitted` to delete only that work. Anything changed since (an
+   * edit made while the reviewer is asked) makes the archive refuse.
+   */
+  async unsubmittedSnapshot(agent: Agent): Promise<{ work: string[]; token: string }> {
+    const token = await this.snapshotToken(agent);
+    return { work: await this.unsubmittedWork(agent), token };
+  }
+
+  private async snapshotToken(agent: Agent): Promise<string> {
+    await this.followJjRewrite(agent);
+    const tip = (await this.stet.repo.revParse(`refs/heads/${agent.branch}`)) ?? "none";
+    return (await pathExists(agent.worktree)) ? (await this.agentFiles(agent)).fingerprint() : `gone:${tip}`;
+  }
+
   /** Paths an agent changed in its workspace but did not submit yet (Stet's own files excluded). */
   async unsubmittedFiles(agent: Agent): Promise<string[]> {
     return (await this.agentFiles(agent)).uncommitted();
@@ -380,6 +403,7 @@ export class Agents {
     const cfg = await this.stet.config();
     const items = await this.stet.store.items();
     const notes = await this.stet.store.notes();
+    const noteById = new Map(notes.map((n) => [n.id, n]));
     const events = await this.stet.store.events(Math.min(...agents.map((a) => a.feedbackCursor)));
     // Same content under a different commit (e.g. the user committed accepted changes) needs no sync.
     const trees = new Map<string, Promise<string | null>>();
@@ -392,7 +416,10 @@ export class Agents {
     for (const agent of agents) {
       const counts: Partial<Record<ItemStatus, number>> = {};
       for (const it of items) if (it.agent === agent.id) counts[it.status] = (counts[it.status] ?? 0) + 1;
-      const unread = events.filter((e) => e.seq > agent.feedbackCursor && e.agent === agent.id && FEEDBACK_TYPES.includes(e.type)).length;
+      // What `feedback` gives, no more: a comment on a note not delivered yet arrives with the note (bug hunt v0.22.2).
+      const unread = events.filter(
+        (e) => e.seq > agent.feedbackCursor && e.agent === agent.id && FEEDBACK_TYPES.includes(e.type) && !beforeNoteDelivery(e, noteById),
+      ).length;
       const syncNeeded = agent.baseCommit !== base && (await tree(agent.baseCommit)) !== (await tree(base));
       const notesWaiting = notes.filter((n) => n.agent === agent.id && n.state === "open" && !n.deliveredAt).length;
       const missingAccepted = missing.filter((m) => m.item.agent === agent.id).map((m) => m.item.id);

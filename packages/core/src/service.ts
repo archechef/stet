@@ -1131,6 +1131,11 @@ export class Stet {
     return this.agentOps.agentFiles(...a);
   }
 
+  /** {@link Agents.unsubmittedSnapshot} */
+  unsubmittedSnapshot(...a: Parameters<Agents["unsubmittedSnapshot"]>): ReturnType<Agents["unsubmittedSnapshot"]> {
+    return this.agentOps.unsubmittedSnapshot(...a);
+  }
+
   /** {@link Agents.unsubmittedWork} */
   unsubmittedWork(...a: Parameters<Agents["unsubmittedWork"]>): ReturnType<Agents["unsubmittedWork"]> {
     return this.agentOps.unsubmittedWork(...a);

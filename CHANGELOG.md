@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Fixes, from a bug hunt on 0.22.2:
+- **Finish review keeps a version you only staged.** A file staged (`git add`) in a version that is neither committed nor on disk was committed as it is on disk, and the staged version lost. Finish review now refuses, changes nothing, and says how to keep either version. A removal staged with the file kept (`git rm --cached`) counts too, also in agent workspaces, where submit, sync and archive treated it as nothing.
+- **Archive deletes only the work it showed you.** Work an agent did while the dialog was open, even in a file it named, was deleted with the folder. The archive now checks the workspace is as it was when you were asked, and asks again if not.
+- **Sync doesn't replace an agent's ignored file** where the reviewer starts tracking that path, or needs a folder there; nothing is synced, and the agent is told to move it. Neither does following a Jujutsu rewrite replace an untracked file where the rewrite adds a folder.
+- **An agent's status counts only feedback it can read:** a comment on a note not delivered yet arrives with the note, as the feedback list had it, where status already counted it as unread.
+- **VS Code: the short Edit & accept box no longer overwrites wording saved since** in another view; the save is refused and what you typed goes to the clipboard.
+
 - Development tools updated for new `minimatch` advisories (`npm audit` is clean): vsce's pinned `minimatch` moves to 11.0.10, and `@vscode/vsce` to 4.1.1. The extension and CLI were not affected; the packaged .vsix has the same files.
 
 ## 0.22.2 — 2026-12-03

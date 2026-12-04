@@ -589,6 +589,16 @@ export class Decisions {
         );
       return this.markCommitted(items, startedOn);
     }
+    // A version the reviewer staged (git add) that is neither HEAD's nor the file's: committing the
+    // file as it is would replace it in the index, and lose it (bug hunt v0.22.2, P1).
+    const stagedOnly = await this.stagedOnlyInMain(paths);
+    if (stagedOnly.length)
+      throw new StetError(
+        `Nothing was committed: ${stagedOnly.join(", ")} ${stagedOnly.length > 1 ? "have" : "has"} a staged version (git add) or removal (git rm --cached) that differs from the file, ` +
+          `and Finish review commits files as they are, which would lose that version. Keep the one you want: stage the file as it is (git add), ` +
+          `or unstage it (git restore --staged); to keep both versions, save the staged one first (git show :${stagedOnly[0]} > ${stagedOnly[0]}.staged). ` +
+          "The changes stay accepted.",
+      );
     // The index entries of `paths` before staging them, put back when nothing is committed: a
     // refused commit (a hook, a signing failure) leaves the index as the reviewer had it.
     const before = (await repo.run(["ls-files", "-s", "-z", "--", ...paths])).split("\0").filter(Boolean);
@@ -615,6 +625,23 @@ export class Decisions {
       throw new StetError(`Git refused the commit, so nothing was committed${why ? `:\n${why}` : "."}`);
     }
     return this.markCommitted(items, startedOn);
+  }
+
+  /**
+   * Of `paths`, those whose staged version in the reviewer's index differs from both HEAD and the
+   * file (a removal staged with the file kept counts too).
+   */
+  private async stagedOnlyInMain(paths: string[]): Promise<string[]> {
+    const repo = this.stet.repo;
+    const raw = (await repo.run(["diff-index", "--cached", "--no-renames", "--name-status", "-z", "HEAD", "--", ...paths])).split("\0");
+    const staged = new Map<string, string>();
+    for (let k = 0; k + 1 < raw.length; k += 2) staged.set(raw[k + 1]!, raw[k]!);
+    if (!staged.size) return [];
+    await repo.tryRun(["update-index", "-q", "--refresh"]);
+    const differ = new Set((await repo.run(["diff-files", "--name-only", "-z", "--", ...paths])).split("\0").filter(Boolean));
+    const out: string[] = [];
+    for (const [p, status] of staged) if (status === "D" ? await pathExists(join(this.stet.mainPath, p)) : differ.has(p)) out.push(p);
+    return out;
   }
 
   /** Record HEAD, the commit just made on `startedOn`, as where `items` were committed, and as the head Stet saw last. */

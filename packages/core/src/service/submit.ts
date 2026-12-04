@@ -677,6 +677,28 @@ export class Submission {
       }
       const live = all.filter((i) => !made.has(i));
       const res = await applyItems(live, this.stet.treeView(base), { refText: this.stet.refText, neighbours: this.stet.neighbours });
+      const commit = res.changes.size
+        ? await this.stet.repo.buildCommit({
+            parents: [base],
+            baseRev: base,
+            changes: await this.stet.changesToCommitMap(res.changes),
+            message: `stet: pending proposals of ${agentId}\n\nStet-Agent: ${agentId}`,
+          })
+        : base;
+      // Checked before anything is recorded: files git doesn't track (ignored ones) that the
+      // checkout would replace (bug hunt v0.22.2).
+      const blocked = await files.checkoutBlockers(commit);
+      if (blocked.length) {
+        const notes = await this.stet.noteOps.deliverNotes(agent);
+        throw new StetError(
+          [
+            `Nothing was synced: the agent workspace has ${blocked.join(", ")} where the current text has ${blocked.length > 1 ? "files or folders" : "a file or folder"} of its own, ` +
+              `and git doesn't track ${blocked.length > 1 ? "them" : "it"} there (ignored, say), so syncing would replace ${blocked.length > 1 ? "them" : "it"}. ` +
+              `Move ${blocked.length > 1 ? "them" : "it"} out of the way, then sync again.`,
+            ...notes.map((d) => describeNote(d)),
+          ].join("\n"),
+        );
+      }
       const stale: Item[] = [];
       const baseTexts = new Map<string, string>();
       for (const item of made) {
@@ -712,14 +734,6 @@ export class Submission {
         compareItemIds,
       );
       for (const { item } of res.applied) await this.stet.store.putItem(item);
-      const commit = res.changes.size
-        ? await this.stet.repo.buildCommit({
-            parents: [base],
-            baseRev: base,
-            changes: await this.stet.changesToCommitMap(res.changes),
-            message: `stet: pending proposals of ${agentId}\n\nStet-Agent: ${agentId}`,
-          })
-        : base;
       // Recorded first: a sync stopped after the checkout is finished from it (release readiness v1).
       agent.syncing = { tip: commit, base };
       await this.stet.store.putAgent(agent);

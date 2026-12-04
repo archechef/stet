@@ -5,7 +5,8 @@
  * - `not_found`: an id or name that doesn't exist;
  * - `not_applied`: an accept that applied nothing (see `StetError.lost`);
  * - `linked`: a decision that would split a linked group, which needs to be told what to do;
- * - `scope_changed`: Finish review's commit, when what it would commit is no longer what the reviewer confirmed;
+ * - `scope_changed`: what an operation would act on is no longer what the reviewer confirmed or started from
+ *   (Finish review's commit, an archive deleting a workspace, wording saved in another view);
  * - `failed`: anything else.
  */
 export type ErrorCode = "usage" | "not_found" | "not_applied" | "linked" | "scope_changed" | "failed";
