@@ -20,13 +20,13 @@ describe("randomised rounds", () => {
     expect(await decideAndUndo(221)).toBeNull();
   });
 
+  // One test per seed: six seeds under one time limit timed out on a loaded Windows runner without
+  // saying which seed was running, so a slow runner and a hanging seed looked alike.
   for (const [name, run] of SCENARIOS)
-    it(`${name} (seeds 1–6)`, async () => {
-      const bad: string[] = [];
-      for (let seed = 1; seed <= 6; seed++) {
-        const err = await run(seed);
-        if (err) bad.push(err);
-      }
-      expect(bad).toEqual([]);
+    describe(name, () => {
+      for (let seed = 1; seed <= 6; seed++)
+        it(`seed ${seed}`, async () => {
+          expect(await run(seed)).toBeNull();
+        });
     });
 });
