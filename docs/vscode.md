@@ -501,5 +501,5 @@ Development setup, tests and packaging: [CONTRIBUTING.md](../CONTRIBUTING.md).
 - **Build:** `npm run build` (the TypeScript type check plus esbuild bundles `dist/extension.js`, `dist/stet.mjs` and the preview page's `dist/preview.js`).
 - **Tests:**
   - `npm test` for the unit tests.
-  - `npm run test:integration -w stet-vscode` starts your installed VS Code with a throwaway profile against a fixture project, once with each runtime. A VS Code window appears briefly. It is not part of CI.
+  - `npm run test:integration -w stet-vscode` starts your installed VS Code with a throwaway profile against a fixture project, once with each runtime. A VS Code window appears briefly. CI runs it under Xvfb in VS Code 1.101.0 and a recent version.
 - **Design:** see [spec.md](spec.md) §12.2 and the M3 notes in §16.

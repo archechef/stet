@@ -2,7 +2,8 @@
 // Usage: node fixture.mjs <dir> [paper|proofs|latex-profile|markdown|typst] [<it-latex-profile.mjs>]   (prints the project as JSON)
 // - paper: a LaTeX paper with three proposals (suite.cjs).
 // - proofs: a project in a language of an imported profile, with no LaTeX, Typst or Lean files (custom.cjs).
-// - latex-profile: a LaTeX paper whose .tex files an imported profile takes, with LaTeX's preview backend bundled in (custom.cjs).
+// - latex-profile: a LaTeX paper whose .tex files an imported profile takes, with LaTeX's preview backend bundled in (custom.cjs);
+//   `compiles` says whether previews can compile here.
 // - markdown: a project of Markdown files, whose changes show rendered (custom.cjs).
 // - typst: a Typst paper with a chapter on its second page, for its PDF previews (custom.cjs). Its
 //   preview image is preview.typstImage's, or STET_IT_TYPST_IMAGE's.
@@ -134,7 +135,12 @@ if (kind === "latex-profile") {
   const f = join(agent.worktree, "main.tex");
   writeFileSync(f, readFileSync(f, "utf8").replace("the problem of reviewing", "the task of reviewing"));
   const r = await stet.submit("claude-1", { title: "Wording" });
-  console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "main.tex", language: "paper-latex" }));
+  // Whether previews can compile here (TeX or its image): without, the check is reported as skipped.
+  const env = await stet.previewStatus();
+  const compiles = env.status === "ready";
+  console.log(
+    JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "main.tex", language: "paper-latex", compiles, why: env.message }),
+  );
   process.exit(0);
 }
 

@@ -136,6 +136,11 @@ exports.run = async function run() {
       "PDF preview with the imported profile",
       async () => {
         // The imported profile's preview backend compiles the document and finds the change on the page.
+        if (!fx.compiles) {
+          // Named as skipped where nothing can compile (no TeX, no image; CI): the runner expects it.
+          skip("the imported profile compiles the document and locates the change on the page", `previews can't compile here: ${fx.why}`);
+          return;
+        }
         await vscode.commands.executeCommand("stet.preview", fx.items[0]);
         const previewDir = join(store, "previews");
         const result = await until(

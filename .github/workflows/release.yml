@@ -40,9 +40,23 @@ jobs:
           mkdir out
           cp packages/vscode/stet-vscode.vsix "out/stet-vscode-$VERSION.vsix"
           cp packages/vscode/dist/stet.mjs "out/stet-$VERSION.mjs"
-          node "out/stet-$VERSION.mjs" --help > /dev/null
           (cd out && sha256sum * > SHA256SUMS.txt)
           node scripts/release.mjs notes "$VERSION" > notes.md
+      # The files to be published, tested themselves (not the development build): the CLI alone on
+      # a new project (init → doctor → submit → accept → commit, the agent's MCP server), and the
+      # .vsix installed into a throwaway profile of a pinned VS Code and activated there.
+      - name: Install VS Code (checksum-checked)
+        env:
+          VSCODE_VERSION: 1.149.0
+          VSCODE_SHA256: f1ded37104f5e121d475256593bf47de8863ad404237e8c7110d8edf54e19d46
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/vscode.tar.gz" "https://update.code.visualstudio.com/${VSCODE_VERSION}/linux-x64/stable"
+          echo "${VSCODE_SHA256}  $RUNNER_TEMP/vscode.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Test the release files
+        run: xvfb-run -a node scripts/artifact-smoke.mjs --cli "out/stet-$VERSION.mjs" --vsix "out/stet-vscode-$VERSION.vsix" --code "$RUNNER_TEMP/VSCode-linux-x64/code"
       - uses: actions/upload-artifact@v4
         with:
           name: release

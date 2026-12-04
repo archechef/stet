@@ -85,6 +85,48 @@ jobs:
       - run: npm run build
       - run: npx vitest run packages/core/test/jujutsu.test.ts
 
+  # The VS Code integration test (both runtime modes, and the Markdown, Typst and imported-profile
+  # projects) in a real VS Code under Xvfb: the oldest VS Code the extension supports and a recent
+  # one, each pinned and checksum-checked. The output is kept as an artifact.
+  vscode:
+    name: vscode (${{ matrix.vscode }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { vscode: 1.101.0, sha256: 5db54c1638f83c44b7bc96be53292e2595d84e4272540479e57f1264432386fd }
+          - { vscode: 1.149.0, sha256: f1ded37104f5e121d475256593bf47de8863ad404237e8c7110d8edf54e19d46 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install VS Code ${{ matrix.vscode }} (checksum-checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/vscode.tar.gz" "https://update.code.visualstudio.com/${{ matrix.vscode }}/linux-x64/stable"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/vscode.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
+          echo "VSCODE_EXE=$RUNNER_TEMP/VSCode-linux-x64/code" >> "$GITHUB_ENV"
+      # Ubuntu 24.04 restricts the unprivileged user namespaces Electron's sandbox uses.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
+      - run: npm ci
+      - run: npm run build
+      - name: Integration test
+        working-directory: packages/vscode
+        run: |
+          set -o pipefail
+          xvfb-run -a node test/integration/run.mjs 2>&1 | tee "$RUNNER_TEMP/vscode-integration.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vscode-integration-${{ matrix.vscode }}
+          path: ${{ runner.temp }}/vscode-integration.log
+          if-no-files-found: ignore
+
   # Lint, formatting and the tests' types: the same on every platform, so checked once.
   check:
     runs-on: ubuntu-latest
@@ -107,8 +149,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
       - run: npm ci
       - run: npm run package:vscode
+      # The bundled CLI alone, on a new project (the release job also tests the .vsix in VS Code).
+      - run: node scripts/artifact-smoke.mjs --cli packages/vscode/dist/stet.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: stet-vscode-vsix
