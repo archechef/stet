@@ -3,7 +3,7 @@ import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { anchor, anchorNear } from "../anchor.js";
-import { applyItems } from "../apply.js";
+import { applyItems, type FileView } from "../apply.js";
 import { type StetConfig, validateConfig } from "../config.js";
 import { StetError } from "../errors.js";
 import { jjRewritten } from "../jj.js";
@@ -42,8 +42,10 @@ export class ReviewBase {
       if (it.kind !== "modify") {
         // Compare content, not just existence: a replaced binary exists before and after.
         let state = await this.stet.wholeFileState(it, view);
-        // One end of a rename committed, the other only in the working copy: still to commit.
-        if (state === "partial" && (await this.stet.wholeFileState(it, this.stet.workingView()).catch(() => "other")) !== "done") state = "other";
+        // One end of a rename committed, the other only in the working copy: still to commit,
+        // however the reviewer has edited the new file since. Taken back in the working copy (the
+        // old file restored, or the new one removed), it is what the reviewer made of it.
+        if (state === "partial" && !(await this.renameRestDone(it, view).catch(() => false))) state = "other";
         if (state === "open" || state === "partial") stillOpen.push(it);
         else {
           it.resolution.committed = head;
@@ -134,6 +136,12 @@ export class ReviewBase {
     s.base = { key, commit, ...(missing.length ? { missing } : {}) };
     await this.stet.store.saveState(s);
     return commit;
+  }
+
+  /** For a rename with one end committed in `view`: is the other end done in the working copy? */
+  private async renameRestDone(it: Accepted, view: FileView): Promise<boolean> {
+    const working = this.stet.workingView();
+    return (await view.blobId(it.oldFile!)) === null ? (await working.blobId(it.file)) !== null : (await working.blobId(it.oldFile!)) === null;
   }
 
   /**

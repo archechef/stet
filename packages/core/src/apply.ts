@@ -28,6 +28,8 @@ export interface ApplyResult {
   changes: Map<string, FileChange>;
   applied: { item: Item; span: Span; text: string }[];
   failed: AcceptFailure[];
+  /** With `dropDuplicates`: insertions left out as the same as one applied (`of`). */
+  duplicates: { item: Item; of: Item }[];
 }
 
 export interface ApplyOptions {
@@ -39,9 +41,16 @@ export interface ApplyOptions {
   neighbours?(item: Item): Promise<Neighbour[]>;
   /**
    * A rename found with one of its ends done already (one path of it committed) is finished: the
-   * other end is done. For the review base, which holds what is accepted but not yet committed.
+   * other end is done. The old name gone and no new one: the new file is written; both there:
+   * the old one goes, and the new one stays as it is (edited since, say). For the review base,
+   * which holds what is accepted but not yet committed.
    */
   completeRenames?: boolean;
+  /**
+   * Insert the same text at one spot only once: two agents proposing one paragraph there would
+   * otherwise both be inserted (bug hunt v0.22.2). The others are in `duplicates`, not `failed`.
+   */
+  dropDuplicates?: boolean;
 }
 
 /** Locate every item in `view`. Items that can't be located are reported as failed. */
@@ -103,6 +112,12 @@ function keepInsertionOrder(located: { item: Item; span: Span }[]): void {
   }
 }
 
+/** Whether two located changes insert the same proposed text at the same spot of one file. */
+export function sameInsertion(a: { item: Item; span: Span }, b: { item: Item; span: Span }): boolean {
+  const ins = (l: { item: Item; span: Span }) => l.item.kind === "modify" && l.item.oldText === "" && l.span.start === l.span.end;
+  return ins(a) && ins(b) && a.item.file === b.item.file && a.span.start === b.span.start && a.item.newText === b.item.newText;
+}
+
 export function overlaps(a: Span, b: Span): boolean {
   if (a.start === a.end && b.start === b.end) return a.start === b.start;
   if (a.start === a.end) return a.start > b.start && a.start < b.end;
@@ -113,6 +128,7 @@ export function overlaps(a: Span, b: Span): boolean {
 export async function applyItems(items: Item[], view: FileView, opts: ApplyOptions): Promise<ApplyResult> {
   const changes = new Map<string, FileChange>();
   const applied: ApplyResult["applied"] = [];
+  const duplicates: ApplyResult["duplicates"] = [];
   const { located, failed } = await locate(items, view, opts);
 
   const current = async (path: string): Promise<FileChange | undefined> => (changes.has(path) ? changes.get(path) : ((await view.read(path)) ?? undefined));
@@ -128,10 +144,9 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
       const cur = changes.has(src) ? undefined : await view.blobId(src);
       if (opts.completeRenames && item.oldFile && item.newBlob) {
         const dst = changes.has(item.file) ? undefined : await view.blobId(item.file);
-        const half = (cur === item.oldBlob && dst === item.newBlob) || (cur === null && dst === null);
-        if (half) {
+        if (cur !== undefined && dst !== undefined && (cur === null) === (dst === null)) {
           changes.set(item.oldFile, null);
-          changes.set(item.file, { blob: item.newBlob });
+          if (dst === null) changes.set(item.file, { blob: item.newBlob });
           applied.push({ item, span: { start: 0, end: 0 }, text: "" });
           continue;
         }
@@ -159,12 +174,10 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
     if (opts.completeRenames && item.kind === "rename-file") {
       const text = textOf(item);
       const dst = await current(item.file);
-      const dstText = dst && "text" in dst ? dst.text : null;
-      const srcOpen = !!cur && "text" in cur && cur.text === item.oldText;
-      if ((srcOpen && dstText === text) || (!cur && !dst)) {
+      if (!!cur === !!dst) {
         changes.set(src, null);
-        changes.set(item.file, { text, eol: dst && "text" in dst ? dst.eol : cur && "text" in cur ? cur.eol : "lf" });
-        applied.push({ item, span: { start: 0, end: 0 }, text });
+        if (!dst) changes.set(item.file, { text, eol: "lf" });
+        applied.push({ item, span: { start: 0, end: 0 }, text: dst && "text" in dst ? dst.text : text });
         continue;
       }
     }
@@ -206,6 +219,11 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
     list.sort((a, b) => a.span.start - b.span.start || empty(a.span) - empty(b.span) || compareIds(a.item.id, b.item.id));
     const kept: typeof list = [];
     for (const l of list) {
+      const same = opts.dropDuplicates ? kept.find((k) => sameInsertion(k, l)) : undefined;
+      if (same) {
+        duplicates.push({ item: l.item, of: same.item });
+        continue;
+      }
       const clash = kept.find((k) => conflicts(k.span, l.span));
       if (clash) failed.push({ item: l.item, reason: `overlaps ${clash.item.id}` });
       else kept.push(l);
@@ -218,5 +236,5 @@ export async function applyItems(items: Item[], view: FileView, opts: ApplyOptio
     }
     changes.set(path, { text, eol: cur.eol });
   }
-  return { changes, applied, failed };
+  return { changes, applied, failed, duplicates };
 }

@@ -29,6 +29,7 @@ import {
   linkedUnit,
   type MoveInfo,
   moveOthers,
+  type NewEvent,
   type StetEvent,
 } from "./model.js";
 import type { DeliveredNote } from "./notes.js";
@@ -120,6 +121,12 @@ interface AcceptJournal {
 
   /** An undo of accepted items (`Stet.undo`): finishing it makes them pending again. */
   undo?: boolean;
+
+  /**
+   * Other changes the accept makes stale, and why: finished with the accept after an
+   * interruption, as they were left pending (bug hunt v0.22.2).
+   */
+  stale?: { id: string; reason: string; staleBy: string }[];
   filesDone: boolean;
 
   /**
@@ -191,14 +198,16 @@ async function detachedHeadMessage(repo: Repo, mainPath: string, commonDir: stri
 }
 
 /**
- * A rename's state from its two ends: "partial" when one end is as accepted and the other as
- * before (one of the two paths committed): it is still to commit, not committed with edits
- * (bug hunt v0.22.1, P1).
+ * A rename's state from its two ends (`dstOpen`: no file at the new name): "partial" when one of
+ * the two paths is committed and the other not, the old name gone and the new one not there yet,
+ * or the new one there and the old one still there. It is still to commit, not committed with
+ * edits (bug hunt v0.22.1, P1), whatever the new file says: the reviewer's edits to it since
+ * made a rename half committed look finished (bug hunt v0.22.2).
  */
 function renameState(srcDone: boolean, srcOpen: boolean, dstDone: boolean, dstOpen: boolean): "done" | "open" | "partial" | "other" {
   if (srcDone && dstDone) return "done";
   if (srcOpen && dstOpen) return "open";
-  if ((srcOpen && dstDone) || (srcDone && dstOpen)) return "partial";
+  if (srcDone === dstOpen) return "partial";
   return "other";
 }
 
@@ -741,7 +750,7 @@ export class Stet {
   async writeWorking(
     changes: Map<string, FileChange>,
     resolutions: AcceptJournal["items"],
-    { undo = false, modes }: { undo?: boolean; modes?: Map<string, number> } = {},
+    { undo = false, modes, stale }: { undo?: boolean; modes?: Map<string, number>; stale?: AcceptJournal["stale"] } = {},
   ): Promise<void> {
     // Items come from the store, which is plain files: re-check every path before touching disk.
     const bad = [...changes.keys()].filter((p) => !isSafeRepoPath(p));
@@ -759,7 +768,7 @@ export class Stet {
     for (const [p, c] of changes) data.set(p, c === null ? null : "blob" in c ? await this.blobBytes(c.blob) : fromLf(c.text, c.eol));
 
     await this.store.fence("writing your files");
-    const journal: AcceptJournal = { items: resolutions, ...(undo ? { undo } : {}), filesDone: false, files: [] };
+    const journal: AcceptJournal = { items: resolutions, ...(undo ? { undo } : {}), ...(stale?.length ? { stale } : {}), filesDone: false, files: [] };
     for (const [p, t] of targets) {
       const orig = t.exists ? await readFile(t.path) : null;
       const d = data.get(p) ?? null;
@@ -856,18 +865,56 @@ export class Stet {
         await this.decisionOps.reopen(it, "accept undone (completed after an interruption)", "accepted");
       }
     } else if (j.filesDone) {
-      for (const r of j.items) {
-        const it = await this.store.getItem(r.id);
-        if (!it || !isLive(it.status)) continue;
-        this.setStatus(it, "accepted", "user", "completed after an interruption", r.decision ? { decision: r.decision } : {});
+      await this.recordAccept(j, "completed after an interruption");
+      return;
+    } else await this.rollbackFiles(j.files, []);
+    await rm(this.journalPath, { force: true });
+  }
+
+  /**
+   * The records of an accept whose files are written: its changes accepted, those it makes stale,
+   * their events (one batch, `Store.writeBatch`), and their groups; then its journal goes. What is
+   * done already is skipped, so finishing it after an interruption at any point records each
+   * once: recovery had skipped changes already accepted, and the journal went before the stale
+   * ones, leaving them pending and the agent without feedback (bug hunt v0.22.2).
+   */
+  async recordAccept(j: Pick<AcceptJournal, "items" | "stale">, note?: string): Promise<{ accepted: Item[]; stale: Item[] }> {
+    const write: Item[] = [];
+    const events: NewEvent[] = [];
+    const accepted: Item[] = [];
+    const stale: Item[] = [];
+    for (const r of j.items) {
+      const it = await this.store.getItem(r.id);
+      if (!it) continue;
+      if (isLive(it.status)) {
+        this.setStatus(it, "accepted", "user", note, r.decision ? { decision: r.decision } : {});
         delete it.acceptFailed;
         delete it.draft;
         it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null, ...(r.headBlob !== undefined ? { headBlob: r.headBlob } : {}) };
-        await this.store.putItem(it);
-        await this.store.appendEvent({ type: "accepted", agent: it.agent, items: [it.id], data: { item: await this.describe(it) } });
+        write.push(it);
+        events.push({
+          type: "accepted",
+          agent: it.agent,
+          items: [it.id],
+          data: { item: await this.describe(it), ...(r.edited ? { finalText: r.appliedText } : {}) },
+        });
       }
-    } else await this.rollbackFiles(j.files, []);
+      accepted.push(it);
+    }
+    for (const s of j.stale ?? []) {
+      const it = await this.store.getItem(s.id);
+      if (!it) continue;
+      if (isLive(it.status)) {
+        this.setStatus(it, "stale", "stet", s.reason, { staleBy: s.staleBy });
+        write.push(it);
+        events.push({ type: "stale", agent: it.agent, items: [it.id], data: { item: await this.describe(it), reason: s.reason } });
+      }
+      stale.push(it);
+    }
+    if (write.length) await this.store.writeBatch({ items: write, events });
+    await this.groupOps.updateGroups([...accepted, ...stale]);
     await rm(this.journalPath, { force: true });
+    return { accepted, stale };
   }
 
   setStatus(item: Item, status: ItemStatus, by: HistoryEntry["by"], note?: string, extra: Pick<HistoryEntry, "decision" | "staleBy"> = {}) {

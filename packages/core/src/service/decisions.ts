@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { captureContext } from "../anchor.js";
-import { type AcceptFailure, applyItems, conflicts, type FileView, locate } from "../apply.js";
+import { type AcceptFailure, applyItems, conflicts, type FileView, locate, sameInsertion } from "../apply.js";
 import type { StetConfig } from "../config.js";
 import { itemEffect } from "../effects.js";
 import { notFound, StetError, usageError } from "../errors.js";
@@ -132,9 +132,13 @@ export class Decisions {
    */
   private async filesWithOtherEdits(items: Item[], paths: string[], head: string): Promise<string[]> {
     const overrides = new Map(items.map((i) => [i.id, i.resolution?.appliedText ?? i.newText]));
-    const sim = await applyItems(items, this.stet.treeView(head), { refText: this.stet.refText, overrides, neighbours: this.stet.neighbours }).catch(
-      () => null,
-    );
+    // A rename with one end committed: the other end, so the new file's edits since count as the reviewer's.
+    const sim = await applyItems(items, this.stet.treeView(head), {
+      refText: this.stet.refText,
+      overrides,
+      neighbours: this.stet.neighbours,
+      completeRenames: true,
+    }).catch(() => null);
     const unsure = new Set(sim ? sim.failed.flatMap((f) => [f.item.file, ...(f.item.oldFile ? [f.item.oldFile] : [])]) : paths);
     const out: string[] = [];
     for (const p of paths) {
@@ -356,7 +360,7 @@ export class Decisions {
         throw usageError(`Your own wording is for one change: '${k}' is not one of the changes accepted.`);
       overrides.set(k.trim().toUpperCase(), toLf(v));
     }
-    const res = await applyItems(items, view, { refText: this.stet.refText, overrides, neighbours: this.stet.neighbours });
+    const res = await applyItems(items, view, { refText: this.stet.refText, overrides, neighbours: this.stet.neighbours, dropDuplicates: true });
     return { cfg, items, warnings, missing, overrides, res };
   }
 
@@ -426,6 +430,7 @@ export class Decisions {
       // overlaps everything in its old file too (round 2, 4).
       const stale: Item[] = [];
       const staleBy = new Map<string, string[]>();
+      const sameAs = new Set<string>(); // made stale as the same insertion as one accepted
       const acceptedIds = new Set(items.map((i) => i.id));
       // Read only (not copied): copying 1,200 records took longer than deciding. Those made stale are copied below.
       // A rename's old name counts too: two agents renaming one file to different names left the
@@ -442,12 +447,22 @@ export class Decisions {
         const hits = res.applied.filter(
           (a) =>
             ends(a.item).some((f) => ends(o).includes(f)) &&
-            (o.kind !== "modify" || a.item.kind !== "modify" || a.item.file !== o.file || (span && conflicts(span, a.span))),
+            (o.kind !== "modify" ||
+              a.item.kind !== "modify" ||
+              a.item.file !== o.file ||
+              (span && (conflicts(span, a.span) || sameInsertion({ item: o as Item, span }, a)))),
         );
         if (hits.length) {
           stale.push(structuredClone(o));
           staleBy.set(o.id, hits.map((a) => a.item.id).sort(compareItemIds));
+          if (span && hits.every((a) => sameInsertion({ item: o as Item, span }, a))) sameAs.add(o.id);
         }
+      }
+      // The same paragraph proposed twice and accepted together: inserted once, the other stale.
+      for (const d of res.duplicates) {
+        stale.push(d.item);
+        staleBy.set(d.item.id, [d.of.id]);
+        sameAs.add(d.item.id);
       }
 
       const appliedText = (a: (typeof res.applied)[number]) => (a.item.kind === "binary" || a.item.kind === "delete-file" ? a.item.newText : a.text);
@@ -456,44 +471,28 @@ export class Decisions {
       const head = await this.stet.mainHead(cfg);
       const headBlobs = await this.stet.repo.blobIds(head, [...new Set(res.applied.map((a) => a.item.file))]);
       const decision = randomUUID();
-      await this.stet.writeWorking(
-        res.changes,
-        res.applied.map((a) => ({
-          id: a.item.id,
-          appliedText: appliedText(a),
-          edited: editedOf(a),
-          decision,
-          headBlob: headBlobs.get(a.item.file) ?? null,
-        })),
-        { modes: await this.stet.renameModes(res.applied.map((a) => a.item)) },
-      );
-
-      for (const a of res.applied) {
-        const edited = editedOf(a);
-        this.stet.setStatus(a.item, "accepted", "user", undefined, { decision });
-        delete a.item.acceptFailed;
-        delete a.item.draft;
-        a.item.resolution = { appliedText: appliedText(a), edited, committed: null, headBlob: headBlobs.get(a.item.file) ?? null };
-        await this.stet.store.putItem(a.item);
-        await this.stet.store.appendEvent({
-          type: "accepted",
-          agent: a.item.agent,
-          items: [a.item.id],
-          data: { item: await this.stet.describe(a.item), ...(edited ? { finalText: a.text } : {}) },
-        });
-      }
-      await rm(this.stet.journalPath, { force: true });
-      for (const s of stale) {
+      const done = res.applied.map((a) => ({
+        id: a.item.id,
+        appliedText: appliedText(a),
+        edited: editedOf(a),
+        decision,
+        headBlob: headBlobs.get(a.item.file) ?? null,
+      }));
+      const madeStale = stale.map((s) => {
         const by = staleBy.get(s.id)!;
-        await this.stet.submitOps.markStale(s, `overlaps accepted ${by.join(", ")}`, { staleBy: by.join(",") });
-      }
+        const reason = `${sameAs.has(s.id) ? "inserts the same text as" : "overlaps"} accepted ${by.join(", ")}`;
+        return { id: s.id, reason, staleBy: by.join(",") };
+      });
+      await this.stet.writeWorking(res.changes, done, { modes: await this.stet.renameModes(res.applied.map((a) => a.item)), stale: madeStale });
+      // Recorded from the journal, as an interrupted accept is finished: once, wherever it stops.
+      const recorded = await this.stet.recordAccept({ items: done, stale: madeStale });
 
       let committed: string | null = null;
       if (wantCommit) {
         if (dirtyBefore.size) warnings.push(`Not committed: ${[...dirtyBefore].join(", ")} had uncommitted edits of yours.`);
         else
           committed = await this.commitAccepted(
-            res.applied.map((a) => a.item).filter(isAccepted), // all of them, accepted just now
+            recorded.accepted.filter(isAccepted), // all of them, accepted just now
             [...res.changes.keys()],
             undefined,
             [],
@@ -505,12 +504,11 @@ export class Decisions {
             return null;
           });
       }
-      await this.stet.groupOps.updateGroups([...items, ...stale]);
       if (!missing.length) warnings.push(...(await this.partlyDecided(items)));
       // The review base is rebuilt lazily, when an agent next needs it (status, sync, submit):
       // rebuilding it here made every accept several git calls slower.
-      const accepted = res.applied.map((a) => a.item).sort((a, b) => compareItemIds(a.id, b.id));
-      return { accepted, stale, committed, warnings };
+      const accepted = recorded.accepted.sort((a, b) => compareItemIds(a.id, b.id));
+      return { accepted, stale: recorded.stale, committed, warnings };
     });
   }
 

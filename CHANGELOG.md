@@ -13,6 +13,10 @@ Fixes, from a bug hunt on 0.22.2:
 - **Sync doesn't replace an agent's ignored file** where the reviewer starts tracking that path, or needs a folder there; nothing is synced, and the agent is told to move it. Neither does following a Jujutsu rewrite replace an untracked file where the rewrite adds a folder.
 - **An agent's status counts only feedback it can read:** a comment on a note not delivered yet arrives with the note, as the feedback list had it, where status already counted it as unread.
 - **VS Code: the short Edit & accept box no longer overwrites wording saved since** in another view; the save is refused and what you typed goes to the clipboard.
+- **A rename with one of its paths committed stays to commit when you edit the new file.** Finish review had marked it committed, with HEAD still missing the old name's removal or the new file. It now commits the rest, with your edits named, in either order.
+- **The same paragraph proposed by two agents is inserted once.** Accepting both inserted it twice; now one is accepted and the other goes stale ("inserts the same text as accepted …"), also when accepted one at a time, and it is pending again if that accept is undone.
+- **An accept interrupted while recording it is finished completely:** the changes it makes stale go stale, and each agent is told once. Changes accepted before the interruption were skipped, so the agent got no feedback, and a competing proposal stayed pending.
+- **A sync stopped while handing over notes hands them over at the next sync.** A note marked delivered before the failure was never handed over.
 
 - Development tools updated for new `minimatch` advisories (`npm audit` is clean): vsce's pinned `minimatch` moves to 11.0.10, and `@vscode/vsce` to 4.1.1. The extension and CLI were not affected; the packaged .vsix has the same files.
 

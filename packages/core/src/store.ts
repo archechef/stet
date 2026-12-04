@@ -90,6 +90,8 @@ export interface RecordBatch {
   events?: NewEvent[];
 }
 const BATCH_FILE = "batch.json";
+/** The notes a delivery marks, as they were before (see `Store.markDelivered`). */
+const DELIVERY_FILE = "delivering.json";
 type BatchJournal = RecordBatch & { eventsFrom: number };
 
 /** The file in the store's folder rewritten after records change (see `Store.signalChange`). */
@@ -257,6 +259,7 @@ export class Store {
       await this.requireKnownFormat();
       return await lockContext.run(this, async () => {
         await this.finishBatch();
+        await this.undoDelivery();
         return fn();
       });
     } finally {
@@ -576,6 +579,45 @@ export class Store {
     await writeJsonAtomic(join(this.root, BATCH_FILE), journal);
     await this.applyBatch(journal);
     await rm(join(this.root, BATCH_FILE), { force: true });
+  }
+
+  /**
+   * Record `notes` as delivered (their `deliveredAt` set), all or none: a failure part way puts
+   * back those written, at once or, if that fails too, at the next operation. A sync stopped
+   * between two notes had marked the first delivered without handing it over, and it was never
+   * handed over (bug hunt v0.22.2). Call as the last write before handing them over.
+   */
+  async markDelivered(notes: Note[]): Promise<void> {
+    if (!notes.length) return;
+    await this.fence("recording notes as delivered");
+    const before = await Promise.all(notes.map(async (n) => (await this.getNote(n.id)) ?? { ...n, deliveredAt: null }));
+    await writeJsonAtomic(join(this.root, DELIVERY_FILE), before);
+    try {
+      for (const n of notes) await this.putNote(n);
+    } catch (e) {
+      await this.undoDelivery().catch(() => undefined);
+      throw e;
+    }
+    await rm(join(this.root, DELIVERY_FILE), { force: true });
+  }
+
+  /** Put back the notes of a delivery that was cut off (see `markDelivered`): they are handed over again. */
+  private async undoDelivery(): Promise<void> {
+    let before: Note[];
+    try {
+      before = JSON.parse(await readFile(join(this.root, DELIVERY_FILE), "utf8"));
+    } catch (e: any) {
+      if (e.code === "ENOENT") return;
+      // Unreadable: the notes stay as they are (some marked delivered); never block the store.
+      await rm(join(this.root, DELIVERY_FILE), { force: true });
+      return;
+    }
+    for (const n of before) {
+      const cur = await this.getNote(n.id);
+      // Only the delivery is undone: comments or a resolution since are kept.
+      if (cur) await this.putNote({ ...cur, deliveredAt: n.deliveredAt });
+    }
+    await rm(join(this.root, DELIVERY_FILE), { force: true });
   }
 
   /** Finish a batch an interrupted operation left (see `writeBatch`); its events are added once. */

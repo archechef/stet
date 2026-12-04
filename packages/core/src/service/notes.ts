@@ -130,9 +130,10 @@ export class Notes {
       const span = text !== null ? this.locateNoteInText(n, text) : null;
       const lines = span && text !== null ? { from: lineOf(text, span.start), to: lineOf(text, Math.max(span.start, span.end - 1)) } : null;
       n.deliveredAt = now();
-      await this.stet.store.putNote(n);
       out.push({ note: n, lines });
     }
+    // All or none, the last write: a note marked delivered is one the agent gets (bug hunt v0.22.2).
+    await this.stet.store.markDelivered(out.map((d) => d.note));
     return out;
   }
 }
