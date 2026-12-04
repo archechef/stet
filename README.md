@@ -100,7 +100,7 @@ stet commit -m "Polish the introduction"   # commits the files whole, your own e
 
 ## Status
 
-Version 0.22.2. Milestones M1–M3 and M5 are done:
+Version 0.23.0. Milestones M1–M3 and M5 are done:
 - **M1:** core library and CLI.
 - **M2:** MCP server and guardrails.
 - **M3:** VS Code extension.

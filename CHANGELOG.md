@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 — 2026-12-04
 
 Previews of projects with several documents:
 - **A change is previewed in the document its file belongs to,** where a project could have one: the one a `% !TEX root = ../paper.tex` line in the file names, the file itself if it is a document, or the one document that includes it (`\input`, `\include`, `\subfile`, `\import`; Typst's `#include` and `#import`). A project with a paper, notes and reports, each in its own folder, gets previews for all of them; `preview.rootFile` is only needed where a file doesn't say and several documents include it. A `% !TEX root` line you add counts at once, before it is committed.
