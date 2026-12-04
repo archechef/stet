@@ -1,12 +1,15 @@
 /**
  * Randomised rounds: a generated LaTeX paper, random agent edits, and what the reviewer's
  * decisions must give. Accepting everything gives the agent's text, in any order; rejecting
- * everything leaves the paper as it was; undoing decisions takes it back exactly. Seeded: a
- * failure names its seed. `fuzz.perf.ts` runs many seeds (`npm run test:perf`, `FUZZ_SEED=<n>`,
+ * everything leaves the paper as it was; undoing decisions takes it back exactly. Also two agents
+ * on one paper, a review base that moves between rounds, Review and Diff snapshots outdated by
+ * later decisions, and Jujutsu projects. Seeded: a failure names its seed. `fuzz.perf.ts` runs many seeds (`npm run test:perf`, `FUZZ_SEED=<n>`,
  * `FUZZ_N`, `FUZZ_START`); `fuzz.test.ts` a few, and the seeds that found bugs.
  */
+import { execFileSync } from "node:child_process";
 import { type Item, isLive, linkedRest } from "../src/model.js";
-import { read, setup, write } from "./helpers.js";
+import { Stet } from "../src/service.js";
+import { git, read, setup, write } from "./helpers.js";
 
 /** mulberry32: small, seeded, good enough to pick edits. */
 function rng(seed: number) {
@@ -108,25 +111,52 @@ function mutate(r: ReturnType<typeof rng>, secs: string[][], k: { n: number }): 
 /** Label renames are done on the whole text: `sec:sN` → `sec:partN`, label and references alike. */
 const renameLabel = (text: string, n: number) => text.replaceAll(`sec:s${n}}`, `sec:part${n}}`);
 
-export async function round(seed: number) {
+/** An agent's version of the paper: 1–6 random edits, sometimes a label renamed. */
+function agentVersion(r: ReturnType<typeof rng>, secs: string[][], k: { n: number }, done: string[]): string {
+  const edited = secs.map((ps) => [...ps]);
+  for (let e = 0; e < 1 + r.int(6); e++) done.push(mutate(r, edited, k));
+  let text = render(edited);
+  if (r.next() < 0.3) {
+    text = renameLabel(text, 1 + r.int(3));
+    done.push("rename label");
+  }
+  return text;
+}
+
+/** Whether `jj` is installed: the Jujutsu scenarios are skipped without it. */
+export const hasJj = (() => {
+  try {
+    execFileSync("jj", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const jj = (cwd: string, ...args: string[]) =>
+  execFileSync("jj", ["--no-pager", "--color=never", ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, JJ_USER: "Test User", JJ_EMAIL: "test@example.com" },
+  });
+
+export async function round(seed: number, opts: { jj?: boolean } = {}) {
   const r = rng(seed);
   const secs = paper(r);
   const original = render(secs);
-  const edited = secs.map((ps) => [...ps]);
-  const k = { n: 0 };
   const done: string[] = [];
-  for (let e = 0; e < 1 + r.int(6); e++) done.push(mutate(r, edited, k));
-  let agentText = render(edited);
-  if (r.next() < 0.3) {
-    agentText = renameLabel(agentText, 1 + r.int(3));
-    done.push("rename label");
+  const agentText = agentVersion(r, secs, { n: 0 }, done);
+  let { stet, repo } = await setup({ "main.tex": original });
+  if (opts.jj) {
+    jj(repo, "git", "init", "--colocate");
+    stet = await Stet.open(repo);
   }
-  const { stet, repo } = await setup({ "main.tex": original });
   const { worktree: wt } = await stet.newAgent("a");
   write(wt, "main.tex", agentText);
   const sub = await stet.submit("a", { title: "fuzz" });
   if (process.env.FUZZ_DUMP) (await import("node:fs")).writeFileSync(`${process.env.FUZZ_DUMP}-${seed}.json`, JSON.stringify({ original, agentText }));
-  return { stet, repo, original, agentText, items: sub.items, done, r };
+  return { stet, repo, wt, original, agentText, items: sub.items, done, r, secs };
 }
 
 /** Where two texts first differ, with a little of each. */
@@ -246,9 +276,287 @@ export const decideAndUndo: Scenario = async (seed) => {
   }
 };
 
+type Round = Awaited<ReturnType<typeof round>>;
+
+/** The ids decided together with `id`: it and what it is linked with. */
+const withLinked = async (stet: Round["stet"], id: string) => [id, ...linkedRest([id], await stet.lookup()).map((x: Item) => x.id)];
+
+/**
+ * Accept `agent`'s pending changes one by one (each with what it is linked with), in random order;
+ * `commit` decides each accept's commit. An error, or null.
+ */
+async function acceptPending(
+  { stet, r }: Pick<Round, "stet" | "r">,
+  order: string[],
+  opts: { agent?: string; commit?: () => boolean; staleOk?: boolean } = {},
+): Promise<string | null> {
+  for (let guard = 0; guard < 500; guard++) {
+    const live = (await stet.store.items()).filter((i) => i.status === "pending" && (!opts.agent || i.agent === opts.agent));
+    if (!live.length) return null;
+    const ids = await withLinked(stet, r.pick(live).id);
+    const commit = opts.commit?.() ?? false;
+    order.push(`${commit ? "c" : "a"}${ids.join("+")}`);
+    let res: Awaited<ReturnType<typeof stet.accept>>;
+    try {
+      res = await stet.accept(ids, { commit });
+    } catch (e: any) {
+      // Linked with a change that went stale: refused by design (reject, or override).
+      if (!opts.staleOk || !/is linked with .*which went stale|are linked with .*which went stale/.test(e.message)) throw e;
+      order.push(`r${ids.join("+")}`);
+      await stet.reject(ids, { mode: "all" });
+      continue;
+    }
+    if (res.stale.length && !opts.staleOk) return `accepting ${ids[0]} made ${res.stale.map((x) => x.id).join(", ")} stale`;
+  }
+  return "more than 500 accepts";
+}
+
+/** Undo every accepted and rejected change, picked at random (undoing one undoes those decided with it). */
+async function undoAll({ stet, r }: Pick<Round, "stet" | "r">, order: string[]) {
+  for (let guard = 0; guard < 500; guard++) {
+    const back = (await stet.store.items()).filter((i) => i.status === "accepted" || i.status === "rejected");
+    if (!back.length) return;
+    const it = r.pick(back);
+    order.push(`u${it.id}`);
+    await stet.undo(it.id);
+  }
+}
+
+/**
+ * Two agents edit the same paper. Accepting everything of the first gives its text; then each
+ * change of the second is stale, can be accepted, or is linked with a stale one (rejected then);
+ * undoing every decision gives the paper back.
+ */
+export const twoAgents: Scenario = async (seed) => {
+  const r = rng(seed);
+  const secs = paper(r);
+  const original = render(secs);
+  const done: string[] = [];
+  const texts = [agentVersion(r, secs, { n: 0 }, done), agentVersion(r, secs, { n: 500 }, done)];
+  const { stet, repo } = await setup({ "main.tex": original });
+  const subs = [];
+  for (const [n, id] of ["a", "b"].entries()) {
+    const { worktree } = await stet.newAgent(id);
+    write(worktree, "main.tex", texts[n]!);
+    subs.push(await stet.submit(id, { title: "fuzz" }));
+  }
+  const order: string[] = [];
+  try {
+    if (subs[0]!.items.length) {
+      order.push("a*");
+      await stet.accept(subs[0]!.items.map((i) => i.id));
+      if (read(repo, "main.tex") !== texts[0]) return fail(seed, done, `first agent: text differs ${firstDiff(read(repo, "main.tex"), texts[0]!)}`, order);
+    } else if (noProposals(seed, done, original, texts[0]!)) return noProposals(seed, done, original, texts[0]!);
+    const err = await acceptPending({ stet, r }, order, { agent: "b", staleOk: true });
+    if (err) return fail(seed, done, err, order);
+    const left = (await stet.store.items()).filter((i) => i.status !== "accepted" && i.status !== "stale" && i.status !== "rejected");
+    if (left.length) return fail(seed, done, `left ${left.map((i) => `${i.id} ${i.status}`).join(", ")}`, order);
+    await undoAll({ stet, r }, order);
+    return read(repo, "main.tex") === original ? null : fail(seed, done, `undo: text differs ${firstDiff(read(repo, "main.tex"), original)}`, order);
+  } catch (e: any) {
+    return fail(seed, done, e.message.split("\n")[0], order);
+  }
+};
+
+/** Paragraph lines of a LaTeX text (not commands, not blank). */
+const paragraphLines = (lines: string[]) => lines.flatMap((l, i) => (/^[A-Z].*\.$/.test(l) ? [i] : []));
+
+/** The reviewer's own edit between rounds: a sentence added to a paragraph. The text, and the paragraph as it was. */
+function reviewerEdit(r: ReturnType<typeof rng>, text: string, n: number): { text: string; paragraph: string | null } {
+  const lines = text.split("\n");
+  const at = paragraphLines(lines);
+  if (!at.length) return { text, paragraph: null };
+  const i = r.pick(at);
+  const paragraph = lines[i]!;
+  lines[i] = `${paragraph} The reviewer adds sentence ${n}.`;
+  return { text: lines.join("\n"), paragraph };
+}
+
+/** Whether a change is in or next to one of these paragraphs (by its old text or its context). */
+const touches = (it: Item, paragraphs: string[]) =>
+  paragraphs.some((p) =>
+    [it.oldText.trim(), it.context.before.trimEnd().slice(-15), it.context.after.trimStart().slice(0, 15)].some((s) => s.length > 0 && p.includes(s)),
+  );
+
+const REFUSED = /^\s+(\d+\.\d+): /gm;
+
+/** The agent's second-round edit: a word of a paragraph replaced. */
+function wordEdit(r: ReturnType<typeof rng>, text: string): string {
+  const lines = text.split("\n");
+  const at = paragraphLines(lines);
+  if (!at.length) return text;
+  const i = r.pick(at);
+  const w = lines[i]!.split(" ");
+  const j = 1 + r.int(Math.max(1, w.length - 2));
+  if (!WORDS.includes(w[j]!)) return text;
+  w[j] = r.pick(WORDS.filter((x) => x !== w[j]));
+  lines[i] = w.join(" ");
+  return lines.join("\n");
+}
+
+/**
+ * The review base moves between rounds: some changes accepted (sometimes committed), the reviewer
+ * edits (sometimes commits), the agent syncs and edits again. Accepting everything pending then
+ * gives the agent's workspace text, when nothing became stale.
+ */
+export const movingBase: Scenario = async (seed) => {
+  const rd = await round(seed);
+  const { stet, repo, wt, original, agentText, items, done, r } = rd;
+  if (!items.length) return noProposals(seed, done, original, agentText);
+  const order: string[] = [];
+  try {
+    for (let n = 0; n < 1 + r.int(3); n++) {
+      const live = (await stet.store.items()).filter((i) => i.status === "pending");
+      if (!live.length) break;
+      const ids = await withLinked(stet, r.pick(live).id);
+      const commit = r.next() < 0.5;
+      order.push(`${commit ? "c" : "a"}${ids.join("+")}`);
+      await stet.accept(ids, { commit });
+    }
+    const edited: string[] = [];
+    for (let n = 0; n < 1 + r.int(2); n++) {
+      const e = reviewerEdit(r, read(repo, "main.tex"), 2000 + n);
+      write(repo, "main.tex", e.text);
+      if (e.paragraph) edited.push(e.paragraph);
+      order.push("edit");
+    }
+    const committed = r.next() < 0.5;
+    if (committed) {
+      git(repo, "commit", "-qam", "reviewer");
+      order.push("commit");
+    }
+    order.push("sync");
+    await stet.sync("a");
+    for (let n = 0; n < 1 + r.int(3); n++) write(wt, "main.tex", wordEdit(r, read(wt, "main.tex")));
+    order.push("submit");
+    await stet.submit("a", { title: "fuzz 2" });
+    // Accept everything pending. A change in or next to a paragraph the reviewer edited and didn't
+    // commit may be refused ("you edited the text around it"): it is rejected then. Any other refusal fails.
+    let refused = false;
+    for (let guard = 0; guard < 500; guard++) {
+      const live = (await stet.store.items()).filter((i) => i.status === "pending");
+      if (!live.length) break;
+      const ids = await withLinked(stet, r.pick(live).id);
+      order.push(`a${ids.join("+")}`);
+      try {
+        await stet.accept(ids);
+      } catch (e: any) {
+        const failed = [...String(e.message).matchAll(REFUSED)].map((m) => m[1]!);
+        const items = await Promise.all(failed.map((id) => stet.store.getItem(id)));
+        if (committed || !failed.length || !items.every((it) => it && touches(it, edited))) throw e;
+        order.push(`refused, r${ids.join("+")}`);
+        await stet.reject(ids, { mode: "all" });
+        refused = true;
+      }
+    }
+    if (refused || (await stet.store.items()).some((i) => i.status === "stale")) return null;
+    // Uncommitted edits of the reviewer stay theirs: the agent doesn't get them.
+    const mine = (t: string) => (committed ? t : t.replace(/ The reviewer adds sentence \d+\./g, ""));
+    return mine(read(repo, "main.tex")) === read(wt, "main.tex")
+      ? null
+      : fail(seed, done, `text differs from the workspace ${firstDiff(mine(read(repo, "main.tex")), read(wt, "main.tex"))}`, order);
+  } catch (e: any) {
+    return fail(seed, done, e.message.split("\n")[0], order);
+  }
+};
+
+/**
+ * Review and Diff snapshots outdated by what happened since they were opened: a save from a
+ * Review document opened before a wording saved in a Diff, an accept or a reject, is refused for
+ * the change that moved, and stored wording is never overwritten; an outdated Diff save too.
+ */
+export const staleSnapshots: Scenario = async (seed) => {
+  const { stet, repo, original, agentText, items, done, r } = await round(seed);
+  if (!items.length) return noProposals(seed, done, original, agentText);
+  const order: string[] = [];
+  try {
+    const doc = await stet.reviewOf("main.tex", read(repo, "main.tex"));
+    const editable = doc.regions.filter((g) => g.end - g.start >= 2);
+    if (!editable.length) return null;
+    const target = r.pick(editable);
+    const shown = doc.content.slice(target.start, target.end);
+    const what = r.int(4);
+    if (what === 0) {
+      order.push(`diff ${target.id}`);
+      await stet.setDraft(target.id, `${shown} (reworded)`, shown);
+    } else if (what === 1) {
+      order.push(`accept ${target.id}`);
+      await stet.accept(await withLinked(stet, target.id));
+    } else if (what === 2) {
+      order.push(`reject ${target.id}`);
+      await stet.reject([target.id], { mode: "all" });
+    } else order.push("nothing");
+    const before = await stet.store.getItem(target.id);
+    // The old document, with a letter typed inside the target's text.
+    const edited = `${doc.content.slice(0, target.start + 1)}Q${doc.content.slice(target.start + 1)}`;
+    const saved = await stet.saveReview(doc, edited);
+    const after = await stet.store.getItem(target.id);
+    if (what === 3) {
+      if ("error" in saved) return fail(seed, done, `a current review was refused: ${saved.error}`, order);
+      if (!saved.changed.includes(target.id) || after?.draft === undefined) return fail(seed, done, "a current review saved nothing", order);
+      // The Diff editor opened before that save is now outdated.
+      try {
+        await stet.setDraft(target.id, `${shown} (from the Diff)`, shown);
+        return fail(seed, done, "an outdated Diff save was taken", order);
+      } catch (e: any) {
+        if (e.code !== "scope_changed") throw e;
+      }
+      return (await stet.store.getItem(target.id))?.draft === after.draft ? null : fail(seed, done, "an outdated Diff save changed the wording", order);
+    }
+    if (!("error" in saved)) return fail(seed, done, `an outdated review was saved (${saved.changed.join(", ")})`, order);
+    if (JSON.stringify(before) !== JSON.stringify(after)) return fail(seed, done, `an outdated review changed ${target.id}`, order);
+    return null;
+  } catch (e: any) {
+    return fail(seed, done, e.message.split("\n")[0], order);
+  }
+};
+
+/**
+ * A Jujutsu project. Even seeds: changes accepted one by one, some committed (`jj commit`), give
+ * the agent's text and leave jj without conflicts. Odd seeds: accepted and rejected at random,
+ * then every decision undone in random order, give the paper back.
+ */
+export const jujutsuRounds: Scenario = async (seed) => {
+  const rd = await round(seed, { jj: true });
+  const { stet, repo, original, agentText, items, done, r } = rd;
+  if (!items.length) return noProposals(seed, done, original, agentText);
+  const order: string[] = [];
+  try {
+    if (seed % 2 === 0) {
+      const err = await acceptPending(rd, order, { commit: () => r.next() < 0.4 });
+      if (err) return fail(seed, done, err, order);
+      if (read(repo, "main.tex") !== agentText) return fail(seed, done, `text differs ${firstDiff(read(repo, "main.tex"), agentText)}`, order);
+      const conflicts = jj(repo, "log", "--no-graph", "-r", "conflicts()", "-T", "change_id.short()").trim();
+      return conflicts ? fail(seed, done, `jj has conflicts: ${conflicts}`, order) : null;
+    }
+    for (let guard = 0; guard < 500; guard++) {
+      const live = (await stet.store.items()).filter((i) => i.status === "pending");
+      if (!live.length) break;
+      const ids = await withLinked(stet, r.pick(live).id);
+      if (r.next() < 0.5) {
+        order.push(`a${ids.join("+")}`);
+        await stet.accept(ids, { commit: false });
+      } else {
+        order.push(`r${ids.join("+")}`);
+        await stet.reject(ids, { mode: "all" });
+      }
+    }
+    await undoAll(rd, order);
+    return read(repo, "main.tex") === original ? null : fail(seed, done, `undo: text differs ${firstDiff(read(repo, "main.tex"), original)}`, order);
+  } catch (e: any) {
+    return fail(seed, done, e.message.split("\n")[0], order);
+  }
+};
+
+/** Scenarios that need `jj` ({@link hasJj}). */
+export const JJ_SCENARIOS: [string, Scenario][] = [["a Jujutsu project: accepting with some commits, or deciding and undoing everything", jujutsuRounds]];
+
 export const SCENARIOS: [string, Scenario][] = [
   ["accepting everything at once gives the agent's text", acceptAll],
   ["accepting change by change, in random order, gives the agent's text", acceptOneByOne],
   ["rejecting everything, or undoing an accept of everything, leaves the paper", rejectOrUndoAll],
   ["accepting and rejecting at random, then undoing every decision in random order, gives the paper back", decideAndUndo],
+  ["two agents on one paper: the first's text, the second's changes accepted or stale, all undone", twoAgents],
+  ["a review base that moves between rounds: accepting everything gives the agent's text", movingBase],
+  ["outdated Review and Diff snapshots are refused and overwrite nothing", staleSnapshots],
 ];

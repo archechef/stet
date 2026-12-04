@@ -7,7 +7,7 @@
  *   insertion after them couldn't be found.
  */
 import { describe, expect, it } from "vitest";
-import { acceptOneByOne, decideAndUndo, rejectOrUndoAll, SCENARIOS } from "./fuzz.js";
+import { acceptOneByOne, decideAndUndo, hasJj, JJ_SCENARIOS, rejectOrUndoAll, SCENARIOS } from "./fuzz.js";
 
 describe("randomised rounds", () => {
   it("seed 60: insertions at one place keep their order, accepted in any order and undone together", async () => {
@@ -22,8 +22,8 @@ describe("randomised rounds", () => {
 
   // One test per seed: six seeds under one time limit timed out on a loaded Windows runner without
   // saying which seed was running, so a slow runner and a hanging seed looked alike.
-  for (const [name, run] of SCENARIOS)
-    describe(name, () => {
+  for (const [name, run, skip] of [...SCENARIOS, ...JJ_SCENARIOS.map(([n, r]) => [n, r, !hasJj] as const)])
+    describe.skipIf(skip ?? false)(name, () => {
       for (let seed = 1; seed <= 6; seed++)
         it(`seed ${seed}`, async () => {
           expect(await run(seed)).toBeNull();
