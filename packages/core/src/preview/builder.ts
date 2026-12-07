@@ -14,7 +14,7 @@ import { replaceFile, writeInside } from "../safefs.js";
 import { type Eol, fromLf, isSafeRepoPath, lineOf, sha256 } from "../text.js";
 import type { Token } from "../tokenizer.js";
 import { type IsolatedSession, openIsolated, type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
-import { type Box, changeMarks, findWordsIn, type Located, markRuns, type PdfWord, parseWords, type SyncBox, wordBoxes, wordDiff } from "./words.js";
+import { type ChangeSpan, type Located, locateChanges, type PageMarks, type PdfWord, pageMarks, parseWords, type SyncBox, wordDiff } from "./words.js";
 
 /**
  * A cache record, or null when it is missing or can't be read: a record cut short (a crash while
@@ -72,6 +72,8 @@ export type PreviewResult =
       typesetter?: string;
       /** The typesetter reported errors with the change that the document didn't have without it; the PDF came out anyway. */
       warning?: { message: string; log: string; count: number; missing?: Missing };
+      /** How its marks were worked out (`MARKS_VERSION`): a preview cached with older marks is built again. */
+      marksVersion?: number;
       /** Whole pages with the changed words marked, for a page viewer; other pages via `PreviewBuilder.page`. */
       pages?: PageView;
     }
@@ -96,14 +98,17 @@ export interface Missing {
   action?: SetupAction;
 }
 
-/** One version's page with the change: its image, size (points), the document's page count, and the marked words. */
-export interface PageSide {
+/**
+ * One version's page with the change: its image, size (points), the document's page count, and the
+ * marked words (`marks`); where a change marks no word, the spot (`gaps`); where the page has
+ * neither, the lines the change's source is on (`approx`), which the page view says is approximate.
+ */
+export interface PageSide extends PageMarks {
   page: number;
   count: number;
   width: number;
   height: number;
   file: string;
-  marks: Box[];
 }
 
 /** The pages of a preview: where the build is (to render other pages), and the change's page in each version. */
@@ -154,6 +159,13 @@ const NO_SPOT: PreviewResult = {
   status: "no-spot",
   message: "This change has no place of its own on the page (for example the preamble, a macro or bibliography data).",
 };
+
+/**
+ * The version of how a preview's page marks are worked out. A preview cached with an older one is
+ * built again (its document is reused): 2 finds changes next to maths and says where none could be
+ * marked (feedback 2026-12-07); before, an unmarked page stayed in the cache.
+ */
+export const MARKS_VERSION = 2;
 
 const RESOLUTION = 200; // dpi of the rendered region: sharp enough to zoom in
 
@@ -206,7 +218,7 @@ export class PreviewBuilder {
    * page view (whole pages with the changed words marked): a hover needs only the region, so the
    * pages are rendered when a page viewer asks, from the same build (performance review 27bf2c8, 5).
    */
-  async preview(req: PreviewRequest, opts: { pages?: boolean } = {}): Promise<PreviewResult> {
+  async preview(req: PreviewRequest, opts: { pages?: boolean; trace?: PreviewTrace } = {}): Promise<PreviewResult> {
     if (this.env.status !== "ready") return { status: "unavailable", message: this.env.message, ...(this.env.fix ? { fix: this.env.fix } : {}) };
     // Both name folders: a commit hash and an item id with a hash, nothing else.
     if (!/^[0-9a-f]{40,64}$/.test(req.base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(req.key)) {
@@ -226,9 +238,9 @@ export class PreviewBuilder {
       cached ??
       (await this.once(itemDir, async () => {
         const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root));
-        const result = await this.buildItem(req, base, baseDir, itemDir);
+        const result = await this.buildItem(req, base, baseDir, itemDir, opts.trace);
         await mkdir(itemDir, { recursive: true });
-        await replaceFile(join(itemDir, "result.json"), JSON.stringify(result));
+        await replaceFile(join(itemDir, "result.json"), JSON.stringify(result.status === "ready" ? { ...result, marksVersion: MARKS_VERSION } : result));
         return result;
       }));
     if (opts.pages && r.status === "ready" && !r.pages) return this.once(`${itemDir}#pages`, () => this.addPages(req, r, baseDir, itemDir));
@@ -319,6 +331,7 @@ export class PreviewBuilder {
       r.status !== "ready" || !r.pages || [r.pages.after.file, r.pages.before?.file].every((f) => f === undefined || insideTree(f, this.root));
     return cached &&
       pagesOk(cached) &&
+      (cached.status !== "ready" || cached.marksVersion === MARKS_VERSION) &&
       (cached.status !== "ready" || (insideDir(cached.after?.file, itemDir) && (cached.before === null || insideDir(cached.before?.file, itemDir))))
       ? cached
       : null;
@@ -351,7 +364,7 @@ export class PreviewBuilder {
       const before: PageSide | null = draft.before && beforeFile ? { ...draft.before, file: beforeFile } : null;
       // The key of this change's folder, which names its document too: other pages are asked for by it.
       const full: PreviewResult = { ...r, pages: { base: req.base, key: basename(itemDir), after, before } };
-      await replaceFile(join(itemDir, "result.json"), JSON.stringify(full));
+      await replaceFile(join(itemDir, "result.json"), JSON.stringify({ ...full, marksVersion: MARKS_VERSION }));
       return full;
     } catch {
       return r;
@@ -401,6 +414,7 @@ export class PreviewBuilder {
     base: { dir: string; root: string; pdf: string | null; log: string },
     baseDir: string,
     itemDir: string,
+    trace?: PreviewTrace,
   ): Promise<PreviewResult> {
     if (!base.pdf) return this.failure("base", "Your document doesn't compile without this change either.", base.log);
     const target = req.changes[req.target]!;
@@ -417,7 +431,15 @@ export class PreviewBuilder {
     if (!doc.pdf) return this.failure("change", "The document doesn't compile with this change.", doc.log);
     this.inUse.add(doc.dir);
     try {
-      return await this.fromDoc(req, applied, { ...base, root: base.root, pdf: base.pdf }, baseDir, itemDir, { dir: doc.dir, pdf: doc.pdf, log: doc.log });
+      return await this.fromDoc(
+        req,
+        applied,
+        { ...base, root: base.root, pdf: base.pdf },
+        baseDir,
+        itemDir,
+        { dir: doc.dir, pdf: doc.pdf, log: doc.log },
+        trace,
+      );
     } finally {
       this.inUse.delete(doc.dir);
     }
@@ -431,20 +453,14 @@ export class PreviewBuilder {
     baseDir: string,
     itemDir: string,
     doc: { dir: string; pdf: string; log: string },
+    trace?: PreviewTrace,
   ): Promise<PreviewResult> {
     const target = req.changes[req.target]!;
     const docPdf = join(doc.dir, doc.pdf);
 
     const after = applied.files.get(target.file)!;
     const lines = (text: string, from: number, to: number) => [lineOf(text, from), lineOf(text, Math.max(from, to - 1))];
-    // Every change shown in this file, in each version's own text: the one asked for first.
-    const same = req.changes
-      .map((c, k) => ({ c, k }))
-      .filter((x) => x.c.file === target.file)
-      .sort((a, b) => (a.k === req.target ? -1 : b.k === req.target ? 1 : 0));
-    const whole = same.map(({ c }) => shownWhole(c.baseText.slice(c.range.start, c.range.end), c.newText, this.tokenize));
-    const spansAfter = same.map(({ c, k }, n) => around(after, applied.starts[k]!, applied.starts[k]! + c.newText.length, whole[n]));
-    const spansBefore = same.map(({ c }, n) => around(c.baseText, c.range.start, c.range.end, whole[n]));
+    const { after: spansAfter, before: spansBefore } = changeSpans(req, applied, this.tokenize);
     // Both versions at once, each in one container for all its commands.
     const [afterAt, beforeAt] = await Promise.all([
       this.region(
@@ -455,6 +471,7 @@ export class PreviewBuilder {
         join(itemDir, "after.png"),
         base.root,
         spansAfter,
+        trace && ((t) => trace("after", t)),
       ),
       this.region(
         join(base.dir, "src"),
@@ -464,6 +481,7 @@ export class PreviewBuilder {
         join(itemDir, "before.png"),
         base.root,
         spansBefore,
+        trace && ((t) => trace("before", t)),
       ),
     ]);
     if (!afterAt) return NO_SPOT;
@@ -574,9 +592,8 @@ export class PreviewBuilder {
     const bWords = b?.info.count ? await this.wordsAround(b, bWork, base.pdf) : [];
     const { inserted, removed } = wordDiff(bWords, aWords);
     return {
-      after: { page: aPage, ...a.info, marks: markRuns(changeMarks(aWords, inserted, a.found).filter((w) => w.page === aPage)) },
-      before:
-        b?.info.count && bPage ? { page: bPage, ...b.info, marks: markRuns(changeMarks(bWords, removed, b.found).filter((w) => w.page === bPage)) } : null,
+      after: { page: aPage, ...a.info, ...pageMarks(aWords, inserted, a.found, aPage, a.lines) },
+      before: b?.info.count && bPage ? { page: bPage, ...b.info, ...pageMarks(bWords, removed, b.found, bPage, b.lines) } : null,
     };
   }
 
@@ -655,10 +672,19 @@ export class PreviewBuilder {
    * Locate source lines in a PDF (the typesetter's `locate`) and render that region to `out`.
    * `found`: where the changes (`spans`) are on the page, for the page view's marks.
    */
-  private async region(work: string, pdf: string, file: string, lines: number[], out: string, root: string, spans: Span3[] = []): Promise<Region | null> {
+  private async region(
+    work: string,
+    pdf: string,
+    file: string,
+    lines: number[],
+    out: string,
+    root: string,
+    spans: Span3[] = [],
+    trace?: (t: PreviewTraceSide) => void,
+  ): Promise<Region | null> {
     const session = openIsolated(this.env, this.cfg, this.ts, work);
     try {
-      return await this.regionIn(session.run, work, pdf, file, lines, out, root, spans);
+      return await this.regionIn(session.run, work, pdf, file, lines, out, root, spans, trace);
     } finally {
       await session.close();
     }
@@ -674,39 +700,28 @@ export class PreviewBuilder {
     out: string,
     root: string,
     spans: Span3[],
+    trace?: (t: PreviewTraceSide) => void,
   ): Promise<Region | null> {
     const pdfRel = relTo(work, pdf);
     const boxes = await this.ts.locate(run, work, pdfRel, file, lines, root);
     if (!boxes?.length) return null;
-    const page = boxes[0]!.page;
 
     // The words of the changes, on the pages found and the one after (a paragraph may go on).
     let shown = boxes;
-    let at = page;
+    let at = boxes[0]!.page;
     let located: Located[] = [];
     let read: Region["words"];
     if (spans.length) {
       const pages = boxes.map((b) => b.page);
-      const first = Math.min(...pages),
-        last = Math.max(...pages) + 1;
       // A page more on either side, for the page view's word diff (it needs the change's page and
       // its neighbours): read once here.
-      const from = Math.max(1, first - 1);
-      const text = await run(work, ["pdftotext", "-bbox-layout", "-f", String(from), "-l", String(last + 1), pdfRel, "-"]);
+      const from = Math.max(1, Math.min(...pages) - 1);
+      const last = Math.max(...pages) + 2;
+      const text = await run(work, ["pdftotext", "-bbox-layout", "-f", String(from), "-l", String(last), pdfRel, "-"]);
       const all = text.code === 0 ? parseWords(text.stdout, from) : [];
-      if (text.code === 0) read = { first: from, last: last + 1, list: all };
-      const words = all.filter((w) => w.page >= first && w.page <= last);
-      const found = spans.map((s) => {
-        const plain = (t: string) => this.ts.plainWords(t);
-        const f = findWordsIn(words, plain(s.before).slice(-6), plain(s.text), plain(s.after).slice(0, 6), page);
-        return f && { ...f, whole: s.whole };
-      });
-      located = found.filter((f): f is Located & { whole: boolean } => !!f);
-      if (found[0]) {
-        at = found[0].words[0]!.page;
-        // The others shown with it, where they are on the same page.
-        shown = located.filter((f) => f.words.some((w) => w.page === at)).flatMap((f) => wordBoxes(f.words.filter((w) => w.page === at)));
-      }
+      if (text.code === 0) read = { first: from, last, list: all };
+      trace?.({ lines: boxes, words: all });
+      ({ page: at, located, shown } = locateChanges(all, boxes, spans, (t) => this.ts.plainWords(t)));
     }
     const info = await run(work, ["pdfinfo", "-f", String(at), "-l", String(at), pdfRel]);
     const size = /Page\s+\d+\s+size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout) ?? /Page size:\s+([\d.]+)\s+x\s+([\d.]+)/.exec(info.stdout);
@@ -742,6 +757,7 @@ export class PreviewBuilder {
     return {
       img: { file: out, page: crop.page },
       found: located,
+      lines: boxes,
       info: { count, width: Number(size[1]), height: Number(size[2]) },
       ...(read ? { words: read } : {}),
     };
@@ -806,6 +822,8 @@ export function applyChanges(changes: PreviewChange[], target: number): { files:
 interface Region {
   img: PreviewImage;
   found: Located[];
+  /** SyncTeX's boxes of the change's lines: where the page view points when no word could be marked. */
+  lines: SyncBox[];
   info: { count: number; width: number; height: number };
   words?: { first: number; last: number; list: PdfWord[] };
 }
@@ -823,16 +841,57 @@ const docKey = (root: string) => sha256(root).slice(0, 12);
 const isDocKey = (k: unknown): k is string => typeof k === "string" && /^[0-9a-f]{12}$/.test(k);
 
 /** A change in one version's text: its text, and some text on either side. */
-interface Span3 {
-  before: string;
-  text: string;
-  after: string;
-  /** The editor shows it whole: marked whole on the page too. */
-  whole: boolean;
+type Span3 = ChangeSpan;
+
+/**
+ * What finding the changes on one version's page starts from (for tests that record a real build
+ * and replay it): SyncTeX's boxes of the change's lines, the words read around them, the changes.
+ */
+export type PreviewTrace = (side: "after" | "before", t: PreviewTraceSide) => void;
+
+export interface PreviewTraceSide {
+  lines: SyncBox[];
+  words: PdfWord[];
+}
+
+/**
+ * Every change of a preview in the shown change's file, in each version's own text, the one asked
+ * for first: what is looked for on each version's page. `applied`: `applyChanges(req.changes, req.target)`.
+ */
+export function changeSpans(
+  req: Pick<PreviewRequest, "changes" | "target">,
+  applied: NonNullable<ReturnType<typeof applyChanges>>,
+  tokenize?: (text: string) => Token[],
+): { after: ChangeSpan[]; before: ChangeSpan[] } {
+  const target = req.changes[req.target]!;
+  const after = applied.files.get(target.file)!;
+  const same = req.changes
+    .map((c, k) => ({ c, k }))
+    .filter((x) => x.c.file === target.file)
+    .sort((a, b) => (a.k === req.target ? -1 : b.k === req.target ? 1 : 0));
+  const whole = same.map(({ c }) => shownWhole(c.baseText.slice(c.range.start, c.range.end), c.newText, tokenize));
+  return {
+    after: same.map(({ c, k }, n) => around(after, applied.starts[k]!, applied.starts[k]! + c.newText.length, whole[n])),
+    before: same.map(({ c }, n) => around(c.baseText, c.range.start, c.range.end, whole[n])),
+  };
+}
+
+/**
+ * Where a change's context before it starts: about 300 characters back, moved to the start of the
+ * paragraph there (inline maths never runs over a blank line), else of its line. Cut inside `$…$`,
+ * the maths was read as words and the words up to the change as maths, and their context was lost.
+ */
+function contextStart(text: string, start: number): number {
+  const from = Math.max(0, start - 300);
+  if (from === 0) return 0;
+  const par = text.lastIndexOf("\n\n", from);
+  if (par >= 0 && from - par <= 3000) return par + 2;
+  if (par < 0 && from <= 3000) return 0;
+  return text.lastIndexOf("\n", from) + 1;
 }
 
 const around = (text: string, start: number, end: number, whole = false): Span3 => ({
-  before: text.slice(Math.max(0, start - 300), start),
+  before: text.slice(contextStart(text, start), start),
   text: text.slice(start, end),
   after: text.slice(end, end + 300),
   whole,

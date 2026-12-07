@@ -10,7 +10,7 @@ import { previewPage } from "../src/previewPage.js";
 import { offerContrastStyle } from "../src/questions.js";
 import { itemRow, itemSpoken, LOST_TEXT, statusView } from "../src/rows.js";
 import { spokenRow } from "../src/text.js";
-import { frameKey, pageAlt, viewerKey } from "../src/webview/keys.js";
+import { frameKey, markNote, pageAlt, viewerKey } from "../src/webview/keys.js";
 import { fake } from "./fake-vscode.js";
 import { makeItem as item } from "./fixtures.js";
 
@@ -87,6 +87,29 @@ describe("the PDF preview page", () => {
     expect(plain).toContain('alt="Page 3 with the change: “problem” replaced with “task”"');
     expect(plain).not.toMatch(/alt="(page|after|before)"/i);
     expect(page(undefined)).toContain("Building the preview");
+  });
+
+  it("says so when the change's page marks no word, instead of showing it unmarked (feedback 2026-12-07)", () => {
+    const at = (extra: object) => ({ ...side(3), marks: [], ...extra });
+    // Marked words: nothing to say.
+    expect(markNote("after", side(3), true)).toBe("");
+    expect(page({ status: "ready", after: { file: "/cache/a.png", page: 3 }, pages: { after: side(3), before: null } } as unknown as PreviewResult)).toMatch(
+      /<p id="marknote"[^>]* hidden><\/p>/,
+    );
+    // A spot (removed text, or nothing typeset), the source's lines, or nothing found: each said, and in the alt text.
+    const gap = { gaps: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] };
+    expect(markNote("after", at(gap), true)).toMatch(/removes text here.*thin bar/);
+    expect(markNote("before", at(gap), true)).toMatch(/adds text here.*thin bar/);
+    expect(markNote("after", at({ approx: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }), true)).toMatch(/couldn't tell the change's words.*dashed band/);
+    const none = markNote("after", at({}), true);
+    expect(none).toMatch(/couldn't find the change on this page/);
+    expect(markNote("after", at({}), false)).toBe(""); // another page: not the change's
+    expect(pageAlt(3, "after", "“x” deleted", 0, none)).toBe(`Page 3 with the change: “x” deleted. ${none}`);
+    const html = page({ status: "ready", after: { file: "/cache/a.png", page: 3 }, pages: { after: at({}), before: null } } as unknown as PreviewResult);
+    expect(html).toMatch(/<p id="marknote" class="warn" role="status">Stet couldn&#39;t find the change on this page/);
+    // The spots and lines go to the script with the page.
+    const both = page({ status: "ready", after: { file: "/cache/a.png", page: 3 }, pages: { after: at(gap), before: null } } as unknown as PreviewResult);
+    expect(pagesOf(both).after.gaps).toEqual(gap.gaps);
   });
 });
 

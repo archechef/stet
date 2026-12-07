@@ -4,6 +4,7 @@
  * `webview/preview.ts` (built to `dist/preview.js`), its style `media/preview.css`.
  */
 import { changeSummary, type Item, type Missing, type PageSide, type PreviewResult } from "@stet/core";
+import { markNote } from "./webview/keys.js";
 
 export const html = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -64,7 +65,18 @@ export function previewPage({ item, result: r, rendered, img, inCache, cspSource
       `<h3>After</h3><div class="rendered after" role="region" aria-label="After the change: ${html(what)}">${r.after}</div>` +
       `<h3>Before</h3><div class="rendered before" role="region" aria-label="Before the change">${r.before}</div>`;
   } else if (r.status === "ready" && r.pages && inCache(r.pages.after.file) && (!r.pages.before || inCache(r.pages.before.file))) {
-    const side = (s: PageSide) => ({ page: s.page, count: s.count, width: s.width, height: s.height, src: img(s.file), marks: s.marks });
+    const side = (s: PageSide) => ({
+      page: s.page,
+      count: s.count,
+      width: s.width,
+      height: s.height,
+      src: img(s.file),
+      marks: s.marks,
+      ...(s.gaps ? { gaps: s.gaps } : {}),
+      ...(s.approx ? { approx: s.approx } : {}),
+    });
+    // The page view's own words when the change's page marks no word (the script keeps them current as you turn pages).
+    const note = markNote("after", r.pages.after, true);
     pageData = { after: side(r.pages.after), before: r.pages.before ? side(r.pages.before) : null, what };
     body =
       (r.note ? `<p class="muted">${html(r.note)}</p>` : "") +
@@ -77,6 +89,7 @@ export function previewPage({ item, result: r, rendered, img, inCache, cspSource
       ZOOM_BUTTONS +
       `<span id="level" class="muted" aria-live="polite"></span>` +
       `<span class="muted hint">changes marked · Ctrl/Cmd + wheel zooms, drag or arrow keys move · Page Up/Down turn pages, A/B after and before</span></div>` +
+      `<p id="marknote" class="warn" role="status"${note ? "" : " hidden"}>${html(note)}</p>` +
       `<div class="page tall" tabindex="0" role="region" aria-label="The page; arrow keys move it, + and − zoom, Page Up and Page Down turn pages, A and B show it after and before the change"><div class="sheet"><img alt="The page with the change" draggable="false"></div></div>`;
   } else if (r.status === "ready") {
     body =

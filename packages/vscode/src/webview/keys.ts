@@ -28,7 +28,27 @@ export function viewerKey(
   return null;
 }
 
-/** The alt text of a page picture: which page, with or without the change, what the change is, and how many places are marked. */
-export function pageAlt(page: number, side: "after" | "before", what: string, marks: number): string {
-  return `Page ${page} ${side === "after" ? "with" : "without"} the change: ${what}` + (marks ? `, ${marks} changed place${marks > 1 ? "s" : ""} marked` : "");
+/** The alt text of a page picture: which page, with or without the change, what the change is, how many places are marked, and the note when none are (`markNote`). */
+export function pageAlt(page: number, side: "after" | "before", what: string, marks: number, note = ""): string {
+  return (
+    `Page ${page} ${side === "after" ? "with" : "without"} the change: ${what}` +
+    (marks ? `, ${marks} changed place${marks > 1 ? "s" : ""} marked` : note ? `. ${note}` : "")
+  );
+}
+
+/**
+ * What the page view says over the change's page when it marks no word, so an unmarked page is
+ * never taken for a page without the change (feedback 2026-12-07): the spot of a change with no
+ * words of its own here (`gaps`), the lines its source is on (`approx`), or that it couldn't be
+ * found at all. Empty when words are marked, and on other pages.
+ */
+export function markNote(side: "after" | "before", s: { marks: unknown[]; gaps?: unknown[]; approx?: unknown[] }, onChangePage: boolean): string {
+  if (!onChangePage || s.marks.length) return "";
+  if (s.gaps?.length)
+    return side === "after"
+      ? "Nothing to mark on this page: the change removes text here, or typesets nothing visible. A thin bar shows where."
+      : "Nothing to mark on this page: the change adds text here, or typesets nothing visible. A thin bar shows where.";
+  if (s.approx?.length)
+    return "Stet couldn't tell the change's words on the page (maths and macros can print differently from their source). The dashed band shows the lines its source is on.";
+  return "Stet couldn't find the change on this page, so nothing is marked. Look for it near the top of the page or on the next one.";
 }

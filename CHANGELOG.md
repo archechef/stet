@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+PDF previews that marked no change (feedback 2026-12-07):
+- **A change in or next to maths is marked where it is.** Maths prints as a word per symbol ("x", "∈", "Z", "q"), which pushed the words around a change out of the stretch of the page Stet searched. A change whose new text is all maths (`$x\ne0$, … and therefore` → `$x\in\Zq$,`) was marked nowhere, and an inserted proof was marked only up to its first display.
+- **Accented words match:** `Erd\H{o}s` and `G\"odel` in the source are "Erdős" and "Gödel" on the page. A change next to them could be marked at the wrong name.
+- **The words before a change are read from a paragraph's start,** never from inside a formula. Read from there, the maths was taken for words and the words up to the change for maths.
+- **A page never shows a change unmarked without saying so.** Where a change marks no word (text removed, or a `\label` that prints nothing), a thin bar shows the spot. Where Stet can't tell the change's words on the page, a dashed band shows the lines its source is on, and the page view says which of these it is. It showed the page with nothing on it.
+- **Previews built by an earlier version are built again** the first time you open them, so their pages get the new marks (the compiled document is reused). An unmarked page stayed in the cache.
+- A corpus of realistic changes is now tested against real compiles (`packages/core/test/highlight.test.ts`): reworded sentences with maths, a changed display, an inserted proof, deleted paragraphs, `\ref` and `\label`, accents and macros, a page break, two columns. Recorded page words let it run without TeX; `scripts/highlight-tex.sh` compiles it in the preview's TeX image.
+
 Fixes, from the 1.0 checks (crash drills, 500 randomised rounds, a security review):
 - **A sync killed while it updated an agent's files is finished by the next sync or submit.** Killed after writing some files and before moving the agent's branch, the next sync took the reviewer's text for the agent's own edits and told the agent to submit it, and a submit proposed it; killed just after moving the branch, the next sync refused over "staged" changes. Now the update is finished first. Where the agent has since edited a file the update wrote, nothing is synced or submitted, and Stet says which file to put back.
 - **A second round that undoes a proposed paragraph move proposes the right text.** Where the agent moved a paragraph back and forth between rounds, the new change could carry the text after it once more (a second `\end{document}`).

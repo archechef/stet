@@ -10,6 +10,11 @@ body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); 
 .sheet.loading .mark { display: none; }
 .mark.after { background: var(--vscode-diffEditor-insertedTextBackground, rgba(40, 180, 70, .28)); outline: 1px solid var(--vscode-diffEditor-insertedTextBorder, rgba(40, 160, 60, .7)); }
 .mark.before { background: var(--vscode-diffEditor-removedTextBackground, rgba(220, 50, 50, .22)); outline: 1px solid var(--vscode-diffEditor-removedTextBorder, rgba(200, 40, 40, .7)); }
+/* Where a change marks no word: its spot, a bar; or the lines its source is on, approximately. */
+.mark.gap.after { background: var(--vscode-diffEditor-removedTextBorder, rgba(200, 40, 40, .9)); outline: none; }
+.mark.gap.before { background: var(--vscode-diffEditor-insertedTextBorder, rgba(40, 160, 60, .9)); outline: none; }
+.mark.approx { background: rgba(230, 160, 0, .12); outline: 2px dashed rgba(200, 130, 0, .8); }
+#marknote { margin: 4px 0; }
 /* High contrast: marks drawn as thick outlines, so they don't rely on colour. */
 body.vscode-high-contrast .mark, body.vscode-high-contrast-light .mark { outline: 2px dashed var(--vscode-contrastActiveBorder, currentColor); }
 .page:focus-visible { outline: 1px solid var(--vscode-focusBorder); }

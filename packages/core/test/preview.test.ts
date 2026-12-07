@@ -17,9 +17,9 @@ import {
   previewExtrasContainerfile,
   rootAdvice,
 } from "../src/lang/latex-preview.js";
-import { applyChanges, cropRegion, insideDir, PreviewBuilder, type PreviewRequest, readJson } from "../src/preview/builder.js";
+import { applyChanges, changeSpans, cropRegion, insideDir, MARKS_VERSION, PreviewBuilder, type PreviewRequest, readJson } from "../src/preview/builder.js";
 import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
-import { changeMarks, findWords, findWordsIn, markRuns, parseWords, wordDiff } from "../src/preview/words.js";
+import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, wordDiff } from "../src/preview/words.js";
 import { sha256 } from "../src/text.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
@@ -354,6 +354,40 @@ describe("preview: finding a change's words on the page", () => {
     expect([f.words[0]!.text, f.before?.text, f.after?.text]).toEqual(["word0", "two", "after"]);
   });
 
+  it("reads accents as the page has them (feedback 2026-12-07)", () => {
+    expect(plainWords("Schr\\\"odinger, Erd\\H{o}s, G\\\"{o}del, Poincar\\'e, \\c{C}esar, Ces\\`aro, Ram\\'on, Stra\\ss e, H\\aa land")).toEqual(
+      ["Schrödinger", "Erdős", "Gödel", "Poincaré", "Çesar", "Cesàro", "Ramón", "Straße", "Håland"].map(normWord),
+    );
+    expect(normWord("Erdős")).toBe("erdos");
+    expect(normWord("ﬁnal")).toBe("final");
+  });
+
+  it("finds a change next to maths, which typesets as a word per symbol (feedback 2026-12-07)", () => {
+    // "For x ∈ Z q , |U B(x)| 2 ≤ 1/δ(x), and ...": the change is "x ∈ Z q ,", all maths.
+    const page = parseWords(
+      xhtml([
+        ["the", "largest", "possible", "damping", "of", "a", "single", "coefficient.", "Lemma", "1."],
+        ["For", "x", "∈", "Z", "q", ",", "|", "UB(x)|", "b", "2", "≤", "1/δ(x),", "and"],
+        ["|", "UB(⃗", "b", "c", ")|", "2", "≤", "1/δ(⃗c", ")", "for", "every", "vector", "⃗c", ".", "The", "next"],
+      ]),
+      1,
+    );
+    const f = findWordsIn(page, ["possible", "damping", "of", "single", "coefficient", "for"], [], ["and", "for", "every", "vector", "the", "next"], 1)!;
+    expect([f.before?.text, f.after?.text]).toEqual(["For", "and"]);
+  });
+
+  it("reads a change's context from a paragraph's start, never from inside maths (feedback 2026-12-07)", () => {
+    // 300 characters before the change fall inside `$…$`: read from there, the maths would be
+    // taken for words and the words after it for maths.
+    const formula = `$${"a_{1} + ".repeat(60)}b$`;
+    const text = `Intro.\n\nWe bound ${formula} so the sum $s$ stays small for every input $i$ we tried here. The END.\n`;
+    const start = text.indexOf("The END");
+    expect(text.slice(0, start - 300).split("$").length).toBe(2); // the cut is inside the formula
+    const req = { target: 0, changes: [{ file: "main.tex", baseText: text, eol: "lf" as const, range: { start, end: start + 7 }, newText: "Done" }] };
+    const { before } = changeSpans(req, applyChanges(req.changes, 0)!);
+    expect(plainWords(before[0]!.before).slice(-6)).toEqual(["small", "for", "every", "input", "we", "tried", "here"].slice(-6));
+  });
+
   it("gives up when the words aren't there", () => {
     expect(findWords(page, ["lorem"], ["ipsum", "dolor"], ["amet"], 1)).toBeNull();
   });
@@ -616,6 +650,25 @@ describe("the preview builder and the typesetter it is given (core profile revie
     const other = await new PreviewBuilder(stet.repo, root, PV, ready, demo(seen, null), "cd34").preview(request(base));
     expect(other.status).toBe("unavailable");
     expect(seen).toHaveLength(1);
+  });
+
+  it("builds a preview cached with older marks again, not showing its unmarked page (feedback 2026-12-07)", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER, "src/main.demo": "Hello.\n" });
+    const base = git(repo, "rev-parse", "HEAD");
+    const root = join(stet.store.root, "previews");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const itemDir = join(root, `${base}-ab12`, "items", `1.1-abc-${sha256("src/main.demo").slice(0, 12)}`);
+    mkdirSync(itemDir, { recursive: true });
+    const cache = (extra: object) =>
+      writeFileSync(
+        join(itemDir, "result.json"),
+        JSON.stringify({ status: "ready", before: null, after: { file: join(itemDir, "after.png"), page: 1 }, ...extra }),
+      );
+    // The demo typesetter places no change: built again, the preview says so.
+    cache({});
+    expect((await new PreviewBuilder(stet.repo, root, PV, ready, demo(), "ab12").preview(request(base))).status).toBe("no-spot");
+    cache({ marksVersion: MARKS_VERSION });
+    expect((await new PreviewBuilder(stet.repo, root, PV, ready, demo(), "ab12").preview(request(base))).status).toBe("ready");
   });
 
   it("follows a change of the project's language on the same service", async () => {

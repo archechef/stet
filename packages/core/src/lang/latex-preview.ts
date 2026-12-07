@@ -463,10 +463,20 @@ export function excerpt(log: string, max = 40): string {
   return (i >= 0 ? lines.slice(i, i + max) : lines.slice(-max)).join("\n").trim();
 }
 
-/** The words LaTeX source typesets, roughly: no comments, commands, braces or maths. */
+/** Letters LaTeX writes as commands (`\ss`, `\o`), as the page has them. */
+const LETTERS: Record<string, string> = { ss: "ß", ae: "æ", AE: "Æ", oe: "œ", OE: "Œ", o: "ø", O: "Ø", aa: "å", AA: "Å", l: "ł", L: "Ł", i: "i", j: "j" };
+
+/**
+ * The words LaTeX source typesets, roughly: no comments, commands, braces or maths. Accents are
+ * kept with their letter (`Erd\H{o}s` is one word, "erdos", as the page's "Erdős" compares).
+ */
 export function plainWords(latex: string): string[] {
   const t = latex
     .replace(/(^|[^\\])%.*$/gm, "$1")
+    // Accents and letters written as commands: `\"o`, `\'{e}`, `\H{o}`, `\c c`, `\ss`.
+    .replace(/\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])(?:\{\}|[ \t]*)/g, (_, l: string) => LETTERS[l]!)
+    .replace(/\\['"^`~=.]\s*(?:\{\s*([A-Za-zßæøåłıȷ])\s*\}|([A-Za-zßæøåłıȷ]))/g, "$1$2")
+    .replace(/\\[uvHckrbdt](?:\s*\{\s*([A-Za-zßæøåłıȷ])\s*\}|\s+([A-Za-z]))/g, "$1$2")
     .replace(/\$\$[\s\S]*?\$\$|\$[^$]*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g, " ")
     .replace(/\\(?:label|ref|eqref|cref|Cref|cite\w*|begin|end|includegraphics|input|include)\*?(?:\[[^\]]*\])?\{[^}]*\}/g, " ")
     .replace(/\\[A-Za-z@]+\*?/g, " ")

@@ -3,7 +3,7 @@
  * to `dist/preview.js` for the browser and type-checked with the DOM's types
  * (`tsconfig.webview.json`). The page gives it its pages as JSON in `#stet-pages`.
  */
-import { frameKey, pageAlt, viewerKey } from "./keys.js";
+import { frameKey, markNote, pageAlt, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
@@ -25,6 +25,9 @@ interface Side extends Picture {
   page: number;
   count: number;
   marks: Mark[];
+  /** Where a change marks no word: its spot (`gaps`), or its source's lines (`approx`). */
+  gaps?: Mark[];
+  approx?: Mark[];
 }
 interface Pages {
   after: Side;
@@ -201,6 +204,7 @@ function viewer(pages: Pages, frame: HTMLElement): void {
   const pageNo = byId("pageno") as HTMLElement;
   const prev = byId<HTMLButtonElement>("prev") as HTMLButtonElement;
   const next = byId<HTMLButtonElement>("next") as HTMLButtonElement;
+  const markNoteEl = byId("marknote");
   const sideOf = (s: Version) => (s === "after" ? pages.after : (pages.before ?? pages.after));
   let side: Version = "after";
   const shown = { after: pages.after.page, before: pages.before ? pages.before.page : 0 };
@@ -215,15 +219,29 @@ function viewer(pages: Pages, frame: HTMLElement): void {
       im.addEventListener("load", () => sheet.classList.remove("loading"), { once: true });
       im.src = data.src;
     }
-    const marks = n === sideOf(s).page ? sideOf(s).marks : [];
-    for (const b of marks) {
-      const d = document.createElement("div");
-      d.className = "mark " + s;
-      d.style.left = (100 * b.x0) / data.width + "%";
-      d.style.top = (100 * b.y0) / data.height + "%";
-      d.style.width = (100 * (b.x1 - b.x0)) / data.width + "%";
-      d.style.height = (100 * (b.y1 - b.y0)) / data.height + "%";
-      sheet.appendChild(d);
+    const here = n === sideOf(s).page;
+    const marks = here ? sideOf(s).marks : [];
+    // Where no word is marked: the spot of the change (a thin bar), else its source's lines (dashed).
+    const gaps = here && !marks.length ? (sideOf(s).gaps ?? []) : [];
+    const approx = here && !marks.length && !gaps.length ? (sideOf(s).approx ?? []) : [];
+    const draw = (boxes: Mark[], kind: string) => {
+      for (const b of boxes) {
+        const d = document.createElement("div");
+        d.className = "mark " + kind;
+        d.style.left = (100 * b.x0) / data.width + "%";
+        d.style.top = (100 * b.y0) / data.height + "%";
+        d.style.width = (100 * (b.x1 - b.x0)) / data.width + "%";
+        d.style.height = (100 * (b.y1 - b.y0)) / data.height + "%";
+        sheet.appendChild(d);
+      }
+    };
+    draw(marks, s);
+    draw(gaps, "gap " + s);
+    draw(approx, "approx");
+    const note = markNote(s, sideOf(s), here);
+    if (markNoteEl) {
+      markNoteEl.textContent = note;
+      markNoteEl.hidden = !note;
     }
     pageNo.textContent = "page " + n + " of " + sideOf(s).count;
     prev.disabled = n <= 1;
@@ -233,8 +251,8 @@ function viewer(pages: Pages, frame: HTMLElement): void {
       btn?.classList.toggle("on", v === s);
       btn?.setAttribute("aria-pressed", String(v === s));
     }
-    im.alt = pageAlt(n, s, pages.what, marks.length);
-    const m = marks[0];
+    im.alt = pageAlt(n, s, pages.what, marks.length, note);
+    const m = marks[0] ?? gaps[0] ?? approx[0];
     if (first && m) {
       // Open at the change: its first mark in the middle of the frame.
       const go = () => {

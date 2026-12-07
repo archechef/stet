@@ -102,10 +102,13 @@ const decodeXml = (s: string) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
-/** A word as it is compared on the page: letters and digits only, lower case, ligatures (ﬁ) taken apart. */
+/**
+ * A word as it is compared on the page: letters and digits only, lower case, ligatures (ﬁ) taken
+ * apart, and without accents: the page has "Gödel" where the source may say `G\"odel`.
+ */
 export const normWord = (w: string) =>
   w
-    .normalize("NFKC")
+    .normalize("NFKD")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -158,16 +161,29 @@ export function findWordsIn(words: PdfWord[], before: string[], target: string[]
   const t = target.length > 40 ? [...target.slice(0, 20), ...target.slice(-20)] : target;
   const seq = [...before, ...t, ...after];
   if (seq.length < 2) return null;
-  const pdf = words.map((w) => norm(w.text));
-  // ...in a stretch of the page as long as the whole change, and then some: maths typesets as more
-  // words than the source shows (a long rewritten paragraph was found by its end only).
-  const span = before.length + after.length + target.length + Math.max(6, Math.ceil(target.length * 1.5));
+  // Compared as the source's words are (`plainWords`: two letters or digits at least): maths
+  // typesets as a word per symbol ("x", "∈", "Z", "q", ","), which the source's words leave out.
+  // Counted, they pushed a change's context out of the stretch of the page searched, and a change
+  // in or next to maths was found at the wrong place or not at all.
+  const at: number[] = [];
+  const pdf: string[] = [];
+  words.forEach((w, k) => {
+    const n = norm(w.text);
+    if (n.length >= 2) {
+      at.push(k);
+      pdf.push(n);
+    }
+  });
+  // ...in a stretch of the page as long as the whole change, and then some: maths still typesets as
+  // more words than the source shows ("UB(x)|" is "ubx"), in the change and in its context (a long
+  // rewritten paragraph was found by its end only).
+  const span = seq.length + target.length - t.length + Math.max(12, Math.ceil((before.length + target.length + after.length) * 0.75));
   let best: { score: number; pairs: [number, number][]; at: number } | null = null;
   for (let s = 0; s < pdf.length; s++) {
     if (!seq.slice(0, 4).includes(pdf[s]!) && !t.includes(pdf[s]!)) continue; // windows start at a likely word
-    const pairs = lcs(seq, pdf.slice(s, s + span)).map(([i, j]) => [i, j + s] as [number, number]);
+    const pairs = lcs(seq, pdf.slice(s, s + span)).map(([i, j]) => [i, at[j + s]!] as [number, number]);
     // Matched words, a little less when far from SyncTeX's page.
-    const score = pairs.length - (hint !== undefined && words[s]!.page !== hint ? 0.5 : 0);
+    const score = pairs.length - (hint !== undefined && words[at[s]!]!.page !== hint ? 0.5 : 0);
     if (!best || score > best.score) best = { score, pairs, at: s };
   }
   if (!best || best.pairs.length < Math.max(2, Math.ceil(seq.length * 0.5))) return null;
@@ -275,10 +291,20 @@ export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWo
  * whole (mostly rewritten) is marked whole. Without spans (none could be found), every difference.
  */
 export function changeMarks(words: PdfWord[], differ: PdfWord[], spans: Located[]): PdfWord[] {
+  return placeChanges(words, differ, spans).marked;
+}
+
+/**
+ * `changeMarks`, and where a change found on the page marks no word (`gaps`): text removed from
+ * this version, or a change that typesets nothing of its own (a `\vspace`). There the page shows
+ * the spot between the words around it, rather than nothing.
+ */
+export function placeChanges(words: PdfWord[], differ: PdfWord[], spans: Located[]): { marked: PdfWord[]; gaps: Box[] } {
   const key = (w: PdfWord) => `${w.page}:${w.x0}:${w.y0}:${w.x1}`;
   const index = new Map(words.map((w, i) => [key(w), i]));
   const marked = new Set(differ.map(key));
   const out = new Set<number>();
+  const gaps: Box[] = [];
   let placed = 0;
   for (const s of spans) {
     const own = s.around ? [] : s.words.map((w) => index.get(key(w))).filter((i): i is number => i !== undefined);
@@ -287,15 +313,107 @@ export function changeMarks(words: PdfWord[], differ: PdfWord[], spans: Located[
     // From the context before it to the context after it; its own words where a side is missing.
     const lo = b !== undefined ? b + 1 : own.length ? Math.min(...own) : undefined;
     const hi = a !== undefined ? a - 1 : own.length ? Math.max(...own) : undefined;
-    if (lo === undefined || hi === undefined) continue;
+    if (lo === undefined || hi === undefined) {
+      // Only the context on one side found, and nothing of its own: the spot next to that context.
+      const gap = gapAt(words, b, a);
+      if (gap) gaps.push(gap);
+      continue;
+    }
     placed++;
     // Whole: its own words, first to last (not, say, a section number between it and the context).
     const [first, last] = s.whole && own.length ? [Math.min(...own), Math.max(...own)] : [Infinity, -Infinity];
     // The context words too where they differ: punctuation added to one ("However" → "However,").
+    const size = out.size;
     for (let i = b ?? lo; i <= (a ?? hi); i++) if ((i >= first && i <= last) || marked.has(key(words[i]!))) out.add(i);
+    if (out.size === size) {
+      const gap = gapAt(words, b, a);
+      if (gap) gaps.push(gap);
+    }
   }
-  if (!placed) return differ;
-  return [...out].sort((x, y) => x - y).map((i) => words[i]!);
+  if (!placed) return { marked: differ, gaps };
+  return { marked: [...out].sort((x, y) => x - y).map((i) => words[i]!), gaps };
+}
+
+/**
+ * A thin box at the spot of a change that marks no word, between the words `b` and `a` (indices
+ * in `words`): between the two where they are neighbours on a line, else right before `a` (maths
+ * the context's words leave out may stand between them), else right after `b`.
+ */
+function gapAt(words: PdfWord[], b: number | undefined, a: number | undefined): (Box & { page: number }) | null {
+  const w = 3;
+  const [before, after] = [b === undefined ? undefined : words[b], a === undefined ? undefined : words[a]];
+  if (before && after && a === b! + 1 && before.page === after.page && Math.abs(before.y0 - after.y0) < 2 && after.x0 >= before.x1) {
+    const mid = (before.x1 + after.x0) / 2;
+    return { page: after.page, x0: mid - w / 2, x1: mid + w / 2, y0: Math.min(before.y0, after.y0), y1: Math.max(before.y1, after.y1) };
+  }
+  if (after) return { page: after.page, x0: after.x0 - w, x1: after.x0, y0: after.y0, y1: after.y1 };
+  if (before) return { page: before.page, x0: before.x1, x1: before.x1 + w, y0: before.y0, y1: before.y1 };
+  return null;
+}
+
+/**
+ * One version's page in the page view: the marked words as boxes, the spots where a change marks no
+ * word (`gaps`), and, where the page has neither, the lines SyncTeX gives for the change's source
+ * (`approx`): the change is somewhere there, but its words couldn't be told on the page.
+ */
+export interface PageMarks {
+  marks: Box[];
+  gaps?: Box[];
+  approx?: Box[];
+}
+
+/**
+ * The page view's marks of one version's page `page`: `words` the pages compared, `differ` the
+ * words that differ from the other version, `found` where the changes are (`locateChanges`), and
+ * `lines` SyncTeX's boxes of the change's lines, for `approx`.
+ */
+export function pageMarks(words: PdfWord[], differ: PdfWord[], found: Located[], page: number, lines: SyncBox[]): PageMarks {
+  const { marked, gaps } = placeChanges(words, differ, found);
+  const marks = markRuns(marked.filter((w) => w.page === page));
+  const here = (gaps as (Box & { page: number })[]).filter((g) => g.page === page).map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
+  if (marks.length || here.length) return { marks, ...(here.length ? { gaps: here } : {}) };
+  const approx = lines.filter((b) => b.page === page).map((b) => ({ x0: b.h, y0: b.v - b.H, x1: b.h + b.W, y1: b.v }));
+  return { marks, ...(approx.length ? { approx } : {}) };
+}
+
+/** A change in one version's text: its text, some text on either side, and whether the editor shows it whole. */
+export interface ChangeSpan {
+  before: string;
+  text: string;
+  after: string;
+  whole: boolean;
+}
+
+/**
+ * Where changes (`spans`) are in one version's PDF: `words` read from the pages around SyncTeX's
+ * boxes of the change's lines (`lines`), `plain` the typesetter's `plainWords`. The page to show
+ * (where the first change's words are, else SyncTeX's), the changes found, and the boxes to crop to.
+ */
+export function locateChanges(
+  words: PdfWord[],
+  lines: SyncBox[],
+  spans: ChangeSpan[],
+  plain: (text: string) => string[],
+): { page: number; located: (Located & { whole: boolean })[]; shown: SyncBox[] } {
+  const page = lines[0]!.page;
+  if (!spans.length) return { page, located: [], shown: lines };
+  const pages = lines.map((b) => b.page);
+  // The pages found and the one after (a paragraph may go on).
+  const [first, last] = [Math.min(...pages), Math.max(...pages) + 1];
+  const on = words.filter((w) => w.page >= first && w.page <= last);
+  const found = spans.map((s) => {
+    const f = findWordsIn(on, plain(s.before).slice(-6), plain(s.text), plain(s.after).slice(0, 6), page);
+    return f && { ...f, whole: s.whole };
+  });
+  const located = found.filter((f): f is Located & { whole: boolean } => !!f);
+  if (!found[0]) return { page, located, shown: lines };
+  const at = found[0].words[0]!.page;
+  // The others shown with it, where they are on the same page.
+  return {
+    page: at,
+    located,
+    shown: located.filter((f) => f.words.some((w) => w.page === at)).flatMap((f) => wordBoxes(f.words.filter((w) => w.page === at))),
+  };
 }
 
 /** Marked words as boxes, neighbours on one line joined into one. */
