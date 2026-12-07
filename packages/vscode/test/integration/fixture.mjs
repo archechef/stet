@@ -139,7 +139,16 @@ if (kind === "latex-profile") {
   const env = await stet.previewStatus();
   const compiles = env.status === "ready";
   console.log(
-    JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "main.tex", language: "paper-latex", compiles, why: env.message }),
+    JSON.stringify({
+      kind,
+      repo,
+      worktree: agent.worktree,
+      items: r.items.map((i) => i.id),
+      file: "main.tex",
+      language: "paper-latex",
+      compiles,
+      why: env.message,
+    }),
   );
   process.exit(0);
 }

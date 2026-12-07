@@ -44,6 +44,8 @@ try {
   };
   const ran = (what, r) => check(r.code === 0, `${what} (exit ${r.code})`, r.out);
 
+  // The licences of what it bundles (diff's BSD-3-Clause asks for its notice in every copy).
+  check(readFileSync(cli, "utf8").slice(0, 4000).includes("Third-party software bundled in this file"), "the CLI carries the notices of what it bundles");
   const v = stet(tmp, "--version");
   check(v.code === 0 && v.out.includes(version), `the CLI reports ${version}`, v.out);
   check(stet(tmp, "--help").code === 0, "the CLI prints its help");
@@ -123,6 +125,11 @@ try {
 
     const dir = readdirSync(exts).find((d) => d.startsWith("archechef.stet-vscode-"));
     const bundled = dir && join(exts, dir, "dist", "stet.mjs");
+    const ext = dir && join(exts, dir, "dist", "extension.js");
+    check(
+      !!ext && readFileSync(ext, "utf8").slice(0, 4000).includes("Third-party software bundled in this file"),
+      "the extension carries the notices of what it bundles",
+    );
     const bv = bundled ? spawnSync(process.execPath, [bundled, "--version"], { encoding: "utf8" }) : null;
     check(
       !!bv && bv.status === 0 && bv.stdout.includes(version),
