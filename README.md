@@ -130,7 +130,7 @@ From 1.0, Stet follows [semantic versioning](https://semver.org). Within 1.x, th
 - the VS Code extension's settings and command ids;
 - the data in `.git/stet/`: a newer 1.x reads what an older one wrote. If a newer Stet ever has to change that format in a way older versions can't read, an older Stet refuses to write to it and says to update, instead of damaging it.
 
-New commands, options, tools, settings and fields can come in any 1.x. Not covered: the wording of messages and of the agents' instructions, and `@stet/core`, which is internal to Stet's own packages.
+Tests pin each of these against a baseline recorded for 1.0 (CONTRIBUTING.md, *Tests*), and open projects reviewed with v0.17.0 and v0.23.0. New commands, options, tools, settings and fields can come in any 1.x. Not covered: the wording of messages and of the agents' instructions, and `@stet/core`, which is internal to Stet's own packages.
 
 ## License
 
