@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 — 2026-12-07
 
 PDF previews that marked no change (feedback 2026-12-07):
 - **A change in or next to maths is marked where it is.** Maths prints as a word per symbol ("x", "∈", "Z", "q"), which pushed the words around a change out of the stretch of the page Stet searched. A change whose new text is all maths (`$x\ne0$, … and therefore` → `$x\in\Zq$,`) was marked nowhere, and an inserted proof was marked only up to its first display.
