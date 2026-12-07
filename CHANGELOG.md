@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Fixes, from the 1.0 checks (crash drills, 500 randomised rounds, a security review):
+- **A sync killed while it updated an agent's files is finished by the next sync or submit.** Killed after writing some files and before moving the agent's branch, the next sync took the reviewer's text for the agent's own edits and told the agent to submit it, and a submit proposed it; killed just after moving the branch, the next sync refused over "staged" changes. Now the update is finished first. Where the agent has since edited a file the update wrote, nothing is synced or submitted, and Stet says which file to put back.
+- **A second round that undoes a proposed paragraph move proposes the right text.** Where the agent moved a paragraph back and forth between rounds, the new change could carry the text after it once more (a second `\end{document}`).
+- **An insertion where a paragraph moved away from stays there** when the move is accepted first; it went where the paragraph went. Undoing a change right next to an accepted one could be refused for the same reason ("no longer as accepted").
+- **More files that take effect are flagged and need a confirmation to accept:** `.vscode/`, `.devcontainer/` and agent settings in a subfolder too (where VS Code or the agent tool is started in that folder), commit hooks (`.pre-commit-config.yaml`, `.husky/`, lefthook), `.zed/` and `.idea/`, and other agent tools' settings and instructions (`.cursor/`, `.gemini/`, `.windsurf/`, `.continue/`, `.aider*`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`).
+- **The extension and the standalone CLI carry the licence notice of the library they bundle** (`diff`, BSD-3-Clause), which asks for it in every copy; it was missing from both.
+
 ## 0.23.0 — 2026-12-04
 
 Previews of projects with several documents:

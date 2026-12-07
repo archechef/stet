@@ -50,7 +50,12 @@ export function anchorNear(item: Anchorable, target: string, ref: string | undef
   // them changed (a label renamed in the sentence before), the text alone put them the wrong way
   // round.
   const sameSpot = isInsertion(item.range, item.oldText) && neighbours.some((n) => isInsertion(n.range, n.oldText) && n.range.start === start);
-  if (!sameSpot) {
+  // Likewise a change that touches an accepted one: the text on that side is the neighbour's, and
+  // a line diff may align it either way. An insertion where a paragraph moved away from was put
+  // where the paragraph went (fuzz seed 218: the two paragraphs swapped, an equal match either way).
+  const touching = neighbours.some((n) => n.range.end === start || n.range.start === end);
+  const first = sameSpot || touching;
+  if (!first) {
     const span = anchor(item, target, ref);
     if (span || ref === undefined) return span;
   }
@@ -84,7 +89,7 @@ export function anchorNear(item: Anchorable, target: string, ref: string | undef
     built && text.slice(range.start, range.end) === item.oldText
       ? anchor({ ...item, range, context: captureContext(text, range.start, range.end) }, target, text)
       : null;
-  return near ?? (sameSpot ? anchor(item, target, ref) : null);
+  return near ?? (first ? anchor(item, target, ref) : null);
 }
 
 /**

@@ -332,7 +332,55 @@ export class AgentFiles {
     });
   }
 
+  /**
+   * Finish a checkout to `to` that stopped after writing some or all of the files and before
+   * moving the branch (a sync killed there; 1.0 crash drills). Where every file that differs from
+   * the branch's tip is as `to` has it, or untouched by the checkout, the rest is done and the
+   * branch moved: "done". Nothing written: "untouched". A file the checkout changes that is as
+   * neither commit has it (the agent edited it since), or a staged version of the agent's:
+   * "mixed", with those files, and nothing is done.
+   */
+  async finishCheckout(to: string, before?: string): Promise<{ state: "done" | "untouched" } | { state: "mixed"; files: string[] }> {
+    const from = await this.tip();
+    if (from === to) {
+      if (before && before !== to) await this.republishStaleIndex(before, to);
+      return { state: "done" };
+    }
+    const staged = await this.stagedOnly(from);
+    if (staged.length) return { state: "mixed", files: staged };
+    const { sinceFrom, sinceTo, between } = await this.withIndex(async (git, env) => ({
+      sinceFrom: (await this.stage(git, env, from)).changed,
+      sinceTo: (await this.stage(git, env, to)).changed,
+      between: (await git.run(["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to], { env })).split("\0").filter(Boolean),
+    }));
+    const written = sinceFrom.filter((f) => between.includes(f) && !sinceTo.includes(f));
+    if (!written.length) return { state: "untouched" };
+    const mixed = sinceFrom.filter((f) => sinceTo.includes(f) && between.includes(f));
+    if (mixed.length) return { state: "mixed", files: mixed };
+    await this.checkout(to);
+    return { state: "done" };
+  }
+
   /** Give the worktree an index matching its branch, so `git status` there shows no false changes. */
+  /**
+   * The branch moved to `to` but the workspace's index wasn't replaced yet (a checkout killed between
+   * the two): where the index still holds exactly `before`'s tree, it is that stale index, not
+   * anything the agent staged, and becomes `to`'s.
+   */
+  private async republishStaleIndex(before: string, to: string): Promise<void> {
+    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    if (!own) return;
+    await this.withIndex(async (git, env, index) => {
+      await writeFile(index, own);
+      const tree = await git.tryRun(["write-tree"], { env });
+      const was = await git.tryRun(["rev-parse", `${before}^{tree}`], { env });
+      if (!tree || tree.trim() !== was?.trim()) return;
+      await git.run(["read-tree", to], { env });
+      await git.tryRun(["update-index", "-q", "--refresh"], { env });
+      await this.publishIndex(index);
+    });
+  }
+
   private async publishIndex(index: string): Promise<void> {
     await replaceFile(join(this.gitDir, "index"), await readFile(index)).catch(() => undefined);
   }

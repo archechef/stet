@@ -431,7 +431,8 @@ export const movingBase: Scenario = async (seed) => {
     order.push("submit");
     await stet.submit("a", { title: "fuzz 2" });
     // Accept everything pending. A change in or next to a paragraph the reviewer edited and didn't
-    // commit may be refused ("you edited the text around it"): it is rejected then. Any other refusal fails.
+    // commit may be refused ("you edited the text around it"), and one linked with a change that
+    // went stale: it is rejected then. Any other refusal fails.
     let refused = false;
     for (let guard = 0; guard < 500; guard++) {
       const live = (await stet.store.items()).filter((i) => i.status === "pending");
@@ -441,6 +442,14 @@ export const movingBase: Scenario = async (seed) => {
       try {
         await stet.accept(ids);
       } catch (e: any) {
+        // Linked with a change that went stale (the reviewer edited a paragraph the agent moved,
+        // say: the move's deletion can't be located): refused by design, rejected then.
+        if (/(is|are) linked with .*which went stale/.test(e.message)) {
+          order.push(`r${ids.join("+")}`);
+          await stet.reject(ids, { mode: "all" });
+          refused = true;
+          continue;
+        }
         const failed = [...String(e.message).matchAll(REFUSED)].map((m) => m[1]!);
         const items = await Promise.all(failed.map((id) => stet.store.getItem(id)));
         if (committed || !failed.length || !items.every((it) => it && touches(it, edited))) throw e;

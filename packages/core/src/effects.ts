@@ -7,15 +7,22 @@
 import type { StetConfig } from "./config.js";
 import { profilesFor } from "./lang/index.js";
 
+// Editors and agents read their folders in whatever folder they are started in, not only at the
+// top of the repository (a paper in a subfolder of a larger one): those match at any depth.
 const EFFECTS: [RegExp, string][] = [
   [/(^|\/)\.gitattributes$/i, "git applies the filters and diff drivers it names"],
   [/(^|\/)\.gitmodules$/i, "git fetches the submodules it names"],
-  [/^\.vscode\//i, "VS Code runs its tasks and applies its settings in this folder"],
-  [/^\.(claude|codex|cursor)\/|^\.mcp\.json$/i, "it configures AI agent tools, which can run programs"],
-  [/(^|\/)(CLAUDE|AGENTS)(\.local|\.override)?\.md$/i, "AI agents read it as instructions"],
+  [/(^|\/)(\.pre-commit-config\.ya?ml|\.husky\/.*|\.?lefthook(-local)?\.(ya?ml|json|toml))$/i, "it runs commands when you commit"],
+  [/(^|\/)\.vscode\//i, "VS Code runs its tasks and applies its settings in this folder"],
+  [/(^|\/)\.(zed|idea)\//i, "the editor runs its tasks and applies its settings in this folder"],
+  [/(^|\/)\.(claude|codex|cursor|gemini|windsurf|continue|aider[^/]*)(\/|$)|(^|\/)\.mcp\.json$/i, "it configures AI agent tools, which can run programs"],
+  [
+    /(^|\/)((CLAUDE|AGENTS|GEMINI)(\.local|\.override)?\.md|\.cursorrules|\.windsurfrules|\.github\/copilot-instructions\.md)$/i,
+    "AI agents read it as instructions",
+  ],
   [/^\.github\/workflows\//i, "GitHub runs it as a workflow"],
   [/(^|\/)\.envrc$/i, "direnv runs it when you enter the folder"],
-  [/^\.devcontainer\//i, "dev containers are built and run from it"],
+  [/(^|\/)\.devcontainer(\/|\.json$)/i, "dev containers are built and run from it"],
   [/(^|\/)(GNUmakefile|[Mm]akefile)$/, "make runs its commands"],
 ];
 

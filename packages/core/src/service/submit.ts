@@ -1,4 +1,5 @@
 /** Submit and sync (§7.2, §7.6, §6.3, §6.4): an agent's work made into changes, and replayed onto the review base. */
+import type { AgentFiles } from "../agentfiles.js";
 import { alreadyMade, anchor, captureContext, chainInsertions } from "../anchor.js";
 import { applyItems, overlaps } from "../apply.js";
 import type { StetConfig } from "../config.js";
@@ -37,6 +38,21 @@ export interface Candidate extends Edit {
  */
 export function mergedEdit(file: string, baseText: string, tipText: string, at: { start: number; end: number; newStart: number; newEnd: number }): Candidate {
   return { file, kind: "modify", ...at, oldText: baseText.slice(at.start, at.end), newText: tipText.slice(at.newStart, at.newEnd) };
+}
+
+/**
+ * Where changes `cs` lie together, in the base and in the tip: from the first start to the last
+ * end on each side. Not the first's start and the last's end in some order: an insertion and a
+ * deletion at the same place sort either way, and took the deleted length onto the inserted text
+ * (fuzz seed 279: a second \\end{document}).
+ */
+export function hull(cs: readonly { start: number; end: number; newStart: number; newEnd: number }[]) {
+  return {
+    start: Math.min(...cs.map((c) => c.start)),
+    end: Math.max(...cs.map((c) => c.end)),
+    newStart: Math.min(...cs.map((c) => c.newStart)),
+    newEnd: Math.max(...cs.map((c) => c.newEnd)),
+  };
 }
 
 /** Submit: an agent's linked group made related, and what stayed linked. */
@@ -217,10 +233,10 @@ export class Submission {
       if (inside.length < 2 && !(inside.length === 1 && (inside[0]!.start !== e.range.start || inside[0]!.end !== e.range.end))) continue;
       const crossing = cands.some((c) => c.kind === "modify" && c.file === e.file && !inside.includes(c) && overlaps(c, e.range));
       if (crossing || !inside.length) continue;
-      const first = inside[0]!;
-      const last = inside[inside.length - 1]!;
-      const newStart = first.newStart - (first.start - e.range.start);
-      const newEnd = last.newEnd + (e.range.end - last.end);
+      // The text of the item's range around the changes is unchanged: it extends them on both sides.
+      const h = hull(inside);
+      const newStart = h.newStart - (h.start - e.range.start);
+      const newEnd = h.newEnd + (e.range.end - h.end);
       const tipText = (await this.stet.textAt(tip, e.file))!.text;
       const baseText = (await this.stet.textAt(base, e.file))!.text;
       const merged = mergedEdit(e.file, baseText, tipText, { ...e.range, newStart, newEnd });
@@ -309,7 +325,7 @@ export class Submission {
         continue;
       }
       const tipText = (await this.stet.textAt(tip, first.file))!.text;
-      const merged = mergedEdit(first.file, baseText, tipText, { start: first.start, end: last.end, newStart: first.newStart, newEnd: last.newEnd });
+      const merged = mergedEdit(first.file, baseText, tipText, hull(members));
       merged.note = h.rationale ? `${h.title}: ${h.rationale}` : h.title;
       fresh.splice(0, fresh.length, ...fresh.filter((c) => !members.includes(c)), merged);
     }
@@ -335,8 +351,7 @@ export class Submission {
       for (const run of runs) {
         if (run.length < 2 || !run.some(repeats) || run.some((c) => this.stet.isKeyEdit(cfg, c) || c.note)) continue;
         const first = run[0]!;
-        const last = run[run.length - 1]!;
-        const merged = mergedEdit(file, baseText, tipText, { start: first.start, end: last.end, newStart: first.newStart, newEnd: last.newEnd });
+        const merged = mergedEdit(file, baseText, tipText, hull(run));
         fresh.splice(fresh.indexOf(first), 1, merged);
         for (const c of run.slice(1)) fresh.splice(fresh.indexOf(c), 1);
         result.warnings.push(
@@ -754,12 +769,25 @@ export class Submission {
   /**
    * A sync that stopped after checking out the agent's workspace (its record wasn't written):
    * where the workspace is at its replay commit, that commit is the agent's tip, as the sync would
-   * have recorded. Otherwise the checkout didn't happen, and nothing changed.
+   * have recorded. A checkout stopped after writing files and before moving the branch is finished
+   * first: its files were taken for the agent's own unsubmitted edits, and the next sync told the
+   * agent to submit the reviewer's text (1.0 crash drills). Otherwise the checkout didn't happen,
+   * and nothing changed.
    */
-  private async finishInterruptedSync(agent: Agent, files: { tip(): Promise<string> }): Promise<void> {
+  private async finishInterruptedSync(agent: Agent, files: Pick<AgentFiles, "finishCheckout">): Promise<void> {
     const j = agent.syncing;
     if (!j) return;
-    if ((await files.tip()) === j.tip) {
+    const done = await files.finishCheckout(j.tip, agent.lastTip);
+    if (done.state === "mixed") {
+      // Kept: the next try finishes it once the files are put back.
+      const list = done.files.join(", ");
+      throw new StetError(
+        `A sync of this workspace stopped while it updated the files, and ${list} changed since in a way Stet can't tell apart from that update. ` +
+          `Nothing was synced or submitted. Copy your edits of ${done.files.length > 1 ? "them" : "it"}, put ${done.files.length > 1 ? "them" : "it"} back with \`git restore --staged --worktree ${done.files.join(" ")}\`, ` +
+          "then sync again and make your edits on top.",
+      );
+    }
+    if (done.state === "done") {
       agent.lastTip = j.tip;
       agent.baseCommit = j.base;
       agent.replayedAt = now();

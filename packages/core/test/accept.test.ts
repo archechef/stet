@@ -119,6 +119,27 @@ describe("recovery after an interrupted accept (Codex review 2026-09)", () => {
 });
 
 describe("files that take effect", () => {
+  it("are flagged in a subfolder too, and so are commit hooks and other agents' files (1.0 security review)", () => {
+    // Editors and agents read their folders where they are started: a paper in a subfolder.
+    for (const p of [
+      "paper/.vscode/tasks.json",
+      "paper/.claude/settings.json",
+      "paper/.mcp.json",
+      "paper/.devcontainer/devcontainer.json",
+      "paper/.cursor/rules",
+    ])
+      expect(effectOf(p), p).not.toBeNull();
+    // Run at the next commit (Stet's own commit too).
+    for (const p of [".pre-commit-config.yaml", ".husky/pre-commit", "lefthook.yml", ".lefthook.toml"]) expect(effectOf(p), p).toMatch(/when you commit/);
+    for (const p of ["GEMINI.md", ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules"]) expect(effectOf(p), p).toMatch(/instructions/);
+    for (const p of [".gemini/settings.json", ".windsurf/rules.md", ".continue/config.yaml", ".aider.conf.yml"])
+      expect(effectOf(p), p).toMatch(/AI agent tools/);
+    for (const p of [".zed/tasks.json", ".idea/workspace.xml", ".devcontainer.json"]) expect(effectOf(p), p).not.toBeNull();
+    // Still ordinary: files whose names only look alike.
+    for (const p of ["paper/vscode.tex", "husky.md", "sections/claude.tex", "figures/.github/workflows.png", "notes/cursorrules.md"])
+      expect(effectOf(p), p).toBeNull();
+  });
+
   it("changes to files that take effect are accepted only when confirmed (security report 5e4c6af, S12)", async () => {
     expect(effectOf(".latexmkrc")).toMatch(/Perl/);
     expect(effectOf("chapters/latexmkrc")).toMatch(/Perl/);
