@@ -164,6 +164,21 @@ export class PreviewCommands {
     }
   }
 
+  /**
+   * The PDF preview of the whole document with every change to decide, at the change selected or
+   * under the cursor if there is one (else the project of the file in front, or the one picked).
+   */
+  async showDocumentPreview(arg: unknown): Promise<void> {
+    const t = await this.ext.target(arg);
+    const item = t?.node?.type === "item" && isLiveItem(t.node.item) ? t.node.item : undefined;
+    const ed = vscode.window.activeTextEditor;
+    const p = t?.project ?? (ed && this.ext.projectFor(ed.document.uri)) ?? (await this.ext.setupWizard.pickProject());
+    if (!p) return;
+    if (previewPlace() === "off")
+      return void vscode.window.showInformationMessage("PDF previews are off (setting stet.pdfPreviews, or View options in the Stet panel).");
+    this.ext.preview.showDocument(p, item?.id);
+  }
+
   /** Open the preview of a change: its PDF preview, or the change rendered (Markdown). */
   async showPreview(arg: unknown): Promise<void> {
     const t = await this.ext.targetItem(arg);

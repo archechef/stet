@@ -1293,6 +1293,11 @@ export class Stet {
     return this.previewOps.setupPreview(...a);
   }
 
+  /** {@link Previews.previewDocument} */
+  previewDocument(...a: Parameters<Previews["previewDocument"]>): ReturnType<Previews["previewDocument"]> {
+    return this.previewOps.previewDocument(...a);
+  }
+
   /** {@link Previews.preview} */
   preview(...a: Parameters<Previews["preview"]>): ReturnType<Previews["preview"]> {
     return this.previewOps.preview(...a);

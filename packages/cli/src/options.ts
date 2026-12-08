@@ -29,6 +29,7 @@ export const OPTIONS = {
   extras: { type: "boolean" },
   page: { type: "string" },
   before: { type: "boolean" },
+  retry: { type: "boolean" },
   print: { type: "boolean" },
   full: { type: "boolean" },
   confirm: { type: "boolean" },

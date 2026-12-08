@@ -36,7 +36,7 @@ export * from "./model.js";
 export { type MoveChange, moveChangesOf } from "./moves.js";
 export { type DeliveredNote, describeNote } from "./notes.js";
 export { foldPath, pathExists } from "./paths.js";
-export type { Missing, PageSide, PageView, PreviewImage, PreviewResult } from "./preview/builder.js";
+export type { ChangeSpot, DocumentChange, DocumentPreviewResult, Missing, PageSide, PageView, PreviewImage, PreviewResult } from "./preview/builder.js";
 export type { PreviewConfig, PreviewEnv } from "./preview/env.js";
 export type { Box } from "./preview/words.js";
 export type { ReviewChange, ReviewDocument } from "./review.js";

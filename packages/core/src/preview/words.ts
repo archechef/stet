@@ -203,6 +203,33 @@ export function findWordsIn(words: PdfWord[], before: string[], target: string[]
  * change, and an equation number "(2)" is not the exponent 2), but without hyphens, which
  * reflowing a paragraph adds and removes.
  */
+/**
+ * Whether two formulas' pieces, the same ones, are in an order pdftotext may give for the same
+ * formula: equal, but for neighbouring runs swapped (a sub- and a superscript stacked at the same
+ * place, `x_i^2` read "x 2 i", or `Σ_(i=1)^n` read "Σ n i = 1"). Operands swapped around an
+ * operator (`x-y` → `y-x`) are not: their pieces were sorted, and the change marked nothing
+ * (interop review v0.24.0).
+ */
+export function sameFormulaOrder(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  /** `x` is `y` with its first part moved to the end. */
+  const rotated = (x: readonly string[], y: readonly string[]) => {
+    for (let r = 1; r < x.length; r++) if (x.every((t, k) => t === y[(k + r) % y.length])) return true;
+    return false;
+  };
+  for (let i = 0; i < a.length; ) {
+    if (a[i] === b[i]) {
+      i++;
+      continue;
+    }
+    let k = i + 2;
+    while (k <= a.length && !rotated(a.slice(i, k), b.slice(i, k))) k++;
+    if (k > a.length) return false;
+    i = k;
+  }
+  return true;
+}
+
 export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWord[]; removed: PdfWord[] } {
   // Maths in pieces, letters apart from digits and each symbol: how pdftotext splits maths into
   // words depends on the spacing of the line ("p+i" in one version is "p + i" in the other). A
@@ -220,8 +247,9 @@ export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWo
         out.push({ key: "", pieces: [{ text, k }], prose: true });
         return;
       }
-      // Maths, numbers and punctuation between two prose words: one formula, compared by its pieces
-      // in any order (sub- and superscripts are read in another order when lines break differently).
+      // Maths, numbers and punctuation between two prose words: one formula, found by its pieces in
+      // any order (sub- and superscripts are read in another order when lines break differently),
+      // the same if their order is one pdftotext may give for it (`sameFormulaOrder`).
       const last = out[out.length - 1];
       const pieces = (text.match(/[\p{L}\p{M}]+|\p{N}+|[^\p{L}\p{M}\p{N}]/gu) ?? []).map((t) => ({ text: t, k }));
       if (last && !last.prose) last.pieces.push(...pieces);
@@ -238,10 +266,12 @@ export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWo
     return out;
   };
   const [bt, at] = [tokens(before), tokens(after)];
+  const texts = (t: Tok) => t.pieces.map((p) => p.text);
+  const same = (x: Tok, y: Tok) => x.key === y.key && (x.prose || sameFormulaOrder(texts(x), texts(y)));
   // Replacements: what goes and what comes between two parts that stay the same.
   const hunks: { gone: Tok[]; come: Tok[] }[] = [];
   let open: { gone: Tok[]; come: Tok[] } | null = null;
-  for (const ch of diffArrays(bt, at, { comparator: (x, y) => x.key === y.key })) {
+  for (const ch of diffArrays(bt, at, { comparator: same })) {
     if (!ch.added && !ch.removed) {
       open = null;
       continue;
@@ -255,8 +285,9 @@ export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWo
   const stayed = new Set<Tok>();
   for (const h of hunks) {
     for (const t of h.come) {
-      const twin = t.prose ? undefined : goneByKey.get(t.key)?.shift();
-      if (twin) stayed.add(t).add(twin);
+      const twins = t.prose ? undefined : goneByKey.get(t.key);
+      const k = twins?.findIndex((x) => same(x, t)) ?? -1;
+      if (k >= 0) stayed.add(t).add(twins!.splice(k, 1)[0]!);
     }
   }
   for (const h of hunks) [h.gone, h.come] = [h.gone.filter((t) => !stayed.has(t)), h.come.filter((t) => !stayed.has(t))];
@@ -279,6 +310,19 @@ export function wordDiff(before: PdfWord[], after: PdfWord[]): { inserted: PdfWo
       else removed.add(x.k);
     }
     for (const y of come) inserted.add(y.k);
+    // The same symbols, in another order (`x-y` → `y-x`): what lies between the first and the
+    // last place they differ, on both sides.
+    const [bx, ax] = [bs.map((p) => p.text), as.map((p) => p.text)];
+    if (bx.length && [...bx].sort().join("\u0001") === [...ax].sort().join("\u0001") && !sameFormulaOrder(bx, ax)) {
+      let i = 0;
+      while (bx[i] === ax[i]) i++;
+      let j = bx.length - 1;
+      while (bx[j] === ax[j]) j--;
+      for (let k = i; k <= j; k++) {
+        removed.add(bs[k]!.k);
+        inserted.add(as[k]!.k);
+      }
+    }
   }
   return { inserted: after.filter((_, k) => inserted.has(k)), removed: before.filter((_, k) => removed.has(k)) };
 }

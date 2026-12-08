@@ -7,28 +7,55 @@
  * the typesetter or its container image, the panel says what is missing; nothing else depends on it.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { Item, Missing, PreviewEnv, PreviewResult } from "@stet/core";
+import { changeSummary, type DocumentPreviewResult, type Item, isLiveItem, type Missing, type PreviewEnv, type PreviewResult } from "@stet/core";
 import * as vscode from "vscode";
 import { localImages } from "./markdownPreview.js";
-import { type PanelResult, previewPage, type RenderedResult } from "./previewPage.js";
+import { documentPage, type PanelResult, previewPage, type RenderedResult } from "./previewPage.js";
 import type { Project } from "./project.js";
 import { type Settings, setting } from "./settings.js";
 
 type Target = { project: Project; item: Item };
 
 /** A preview to build: see `PreviewPanel.queue`. */
-type Queued = { t: Target; key: string; pages: boolean; why: "now" | "ahead" | "round" };
+type Queued = { t: Target; key: string; pages: boolean; why: "now" | "ahead" | "round"; retry?: boolean };
 
 /** How soon each kind is built: what was asked for now first, a new round's changes last. */
 const rank = (why: Queued["why"]) => (why === "now" ? 0 : why === "ahead" ? 1 : 2);
 
-const keyOf = (t: Target) => `${t.project.mainPath}|${t.item.id}|${t.item.baseCommit}|${t.item.range.start}|${t.item.newText.length}`;
+/**
+ * A preview's key: the change, and the wording accepting it would write, its own and that of the
+ * changes linked with it (the reviewer's saved drafts). Without the drafts, a saved wording kept
+ * the preview of the agent's (interop review v0.24.0).
+ */
+function keyOf(t: Target): string {
+  const snap = t.project.snapshot;
+  const now = (id: string) => snap?.items.find((i) => i.id === id);
+  const item = now(t.item.id) ?? t.item;
+  // The changes linked with it, through any chain of linked groups.
+  const linked = new Set([item.id]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of snap?.groups ?? [])
+      if (g.kind === "linked" && g.items.some((id) => linked.has(id))) for (const id of g.items) if (!linked.has(id)) grew = !!linked.add(id);
+  }
+  const wording = [...linked]
+    .sort()
+    .map((id) => {
+      const i = id === item.id ? item : now(id);
+      return `${id}\u0000${i?.draft ?? i?.newText ?? ""}`;
+    })
+    .join("\u0001");
+  const h = createHash("sha256").update(wording).digest("hex").slice(0, 16);
+  return `${t.project.mainPath}|${item.id}|${item.baseCommit}|${item.range.start}|${h}`;
+}
 
 export class PreviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private current: Target | undefined;
+  /** The key `current` had when it was shown: its wording may change under it since. */
+  private shownKey: string | undefined;
   private readonly results = new Map<string, PanelResult>();
   /**
    * Previews to build, in order. `pages`: with the page view (the panel shows it; a hover doesn't).
@@ -39,6 +66,11 @@ export class PreviewPanel implements vscode.Disposable {
   /** The one being built. */
   private active: { key: string; pages: boolean } | undefined;
   private running = false;
+  /**
+   * The whole document's view, when the panel shows it instead of one change: its project, the
+   * change to open at, the preview once built, and what it was built from (`documentSig`).
+   */
+  private doc: { project: Project; around?: string; result?: DocumentPreviewResult; sig: string; build: number } | undefined;
 
   constructor(
     private readonly setup: (p: Project) => Promise<void>,
@@ -51,6 +83,8 @@ export class PreviewPanel implements vscode.Disposable {
     private readonly extensionUri: vscode.Uri,
     /** Changes shown rendered rather than compiled (Markdown): which ones, and their rendering. */
     private readonly rendering: { applies(t: Target): boolean; render(t: Target): Promise<RenderedResult | PreviewResult> } | null = null,
+    /** Show a change in the editor (a mark clicked in the whole document's view). */
+    private readonly reveal: (p: Project, id: string) => void = () => undefined,
   ) {}
 
   get visible(): boolean {
@@ -64,6 +98,46 @@ export class PreviewPanel implements vscode.Disposable {
 
   /** Open the panel on a change (or move it there). */
   show(t: Target): void {
+    this.doc = undefined;
+    this.ensurePanel();
+    this.follow(t);
+  }
+
+  /**
+   * Open the panel on the whole document with every change to decide, at `around` (a change's id)
+   * if given; it builds once, and again when the changes or their wording change.
+   */
+  showDocument(project: Project, around?: string): void {
+    this.ensurePanel();
+    this.current = undefined;
+    this.shownKey = undefined;
+    this.doc = { project, ...(around ? { around } : {}), sig: documentSig(project), build: 0 };
+    this.render();
+    void this.buildDocument(false);
+  }
+
+  /** Build the whole document's preview (`retry`: again where it failed), and show it. */
+  private async buildDocument(retry: boolean): Promise<void> {
+    const d = this.doc;
+    if (!d) return;
+    const build = ++d.build;
+    delete d.result;
+    this.render();
+    let r: DocumentPreviewResult;
+    try {
+      r = await d.project.stet.previewDocument({ ...(d.around ? { around: d.around } : {}), ...(retry ? { retry } : {}) });
+    } catch (e: any) {
+      r = { status: "failed", message: "Stet couldn't build the preview.", log: String(e?.message ?? e) };
+    }
+    // Something newer was asked for meanwhile.
+    if (this.doc !== d || d.build !== build) return;
+    d.result = r;
+    const missing = r.status === "failed" ? r.missing : r.status === "ready" ? r.warning?.missing : undefined;
+    if (missing?.action) this.onMissing(d.project, missing);
+    this.render();
+  }
+
+  private ensurePanel(): void {
     if (!this.panel) {
       this.panel = vscode.window.createWebviewPanel(
         "stet.preview",
@@ -77,33 +151,49 @@ export class PreviewPanel implements vscode.Disposable {
       this.panel.onDidDispose(() => {
         this.panel = undefined;
         this.current = undefined;
+        this.doc = undefined;
         this.dropAhead(); // nothing to build ahead for while it's closed
       });
       this.panel.webview.onDidReceiveMessage((m) => {
-        if (m?.type === "setup" && this.current) void this.setup(this.current.project).then(() => this.refresh());
-        if (m?.type === "extras" && this.current) void this.extras(this.current.project).then(() => this.refresh());
-        if (m?.type === "root" && this.current) void this.chooseRoot(this.current);
-        if (m?.type === "page" && this.current && Number.isInteger(m.n) && m.n >= 1) void this.sendPage(m.version, m.n);
+        const project = this.doc?.project ?? this.current?.project;
+        if (m?.type === "setup" && project) void this.setup(project).then(() => this.refresh());
+        if (m?.type === "extras" && project) void this.extras(project).then(() => this.refresh());
+        if (m?.type === "root" && project) void this.chooseRoot(project, this.shownDocuments());
+        if (m?.type === "retry") {
+          if (this.doc) void this.buildDocument(true);
+          else if (this.current) this.retry(this.current);
+        }
+        if (m?.type === "page" && Number.isInteger(m.n) && m.n >= 1) void this.sendPage(m.version, m.n);
+        if (m?.type === "reveal" && this.doc && typeof m.id === "string") this.reveal(this.doc.project, m.id);
+        // From one view to the other: the whole document at this change, or this change alone.
+        if (m?.type === "document" && this.current) this.showDocument(this.current.project, this.current.item.id);
+        if (m?.type === "single" && this.doc && typeof m.id === "string") {
+          const item = this.doc.project.snapshot.items.find((i) => i.id === m.id);
+          if (item) this.show({ project: this.doc.project, item });
+        }
       });
     }
-    this.follow(t);
+  }
+
+  /** The documents to choose from, where the preview shown couldn't tell which is the change's. */
+  private shownDocuments(): string[] {
+    const r = this.doc ? this.doc.result : this.current && this.results.get(keyOf(this.current));
+    return r?.status === "unavailable" ? (r.documents ?? []) : [];
   }
 
   /**
    * Stet couldn't tell which document `t`'s file is in: the reviewer picks one of those it found,
    * kept as the project's document (preview.rootFile), and the previews are built again.
    */
-  private async chooseRoot(t: Target): Promise<void> {
-    const r = this.results.get(keyOf(t));
-    const docs = r?.status === "unavailable" ? (r.documents ?? []) : [];
+  private async chooseRoot(project: Project, docs: string[]): Promise<void> {
     if (!docs.length) return;
     const pick = await vscode.window.showQuickPick(
       docs.map((d) => ({ label: d })),
-      { title: `The document to compile for previews of ${t.item.file}`, placeHolder: "Used whenever a file doesn't say which document it belongs to" },
+      { title: "The document to compile for previews", placeHolder: "Used whenever a file doesn't say which document it belongs to" },
     );
     if (!pick) return;
     try {
-      await t.project.stet.setPreviewRoot(pick.label);
+      await project.stet.setPreviewRoot(pick.label);
     } catch (e) {
       return void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
     }
@@ -128,12 +218,18 @@ export class PreviewPanel implements vscode.Disposable {
     this.request(t, { why: "round", pages: false });
   }
 
-  /** Show `t` if the panel is open (the selection moved). */
+  /** Show `t` if the panel is open (the selection moved); in the whole document's view, go to it there. */
   follow(t: Target): void {
     if (!this.panel) return;
+    if (this.doc) {
+      if (this.doc.project === t.project) void this.panel.webview.postMessage({ type: "goto", id: t.item.id });
+      return;
+    }
     // The cursor moving within the same change: nothing to redraw or build.
-    if (this.current && keyOf(this.current) === keyOf(t)) return;
+    const key = keyOf(t);
+    if (this.current && this.shownKey === key) return;
     this.current = t;
+    this.shownKey = key;
     this.render();
     // The selection overtakes what was built ahead for the change before (performance review 27bf2c8, 4).
     this.dropAhead();
@@ -141,9 +237,46 @@ export class PreviewPanel implements vscode.Disposable {
     for (const n of this.next(t, 2)) this.request(n, { why: "ahead", pages: true });
   }
 
+  /**
+   * The project's changes were read again: if what the shown change would write changed (a draft
+   * saved, for it or a change linked with it), build it again.
+   */
+  recheck(): void {
+    // The whole document: built again when the changes to decide, or their wording, changed.
+    const d = this.doc;
+    if (this.panel && d) {
+      const sig = documentSig(d.project);
+      if (sig !== d.sig) {
+        d.sig = sig;
+        void this.buildDocument(false);
+      }
+      return;
+    }
+    const t = this.current;
+    if (!this.panel || !t) return;
+    const fresh = t.project.snapshot?.items.find((i) => i.id === t.item.id);
+    if (!fresh) return;
+    this.follow({ project: t.project, item: fresh });
+  }
+
+  /**
+   * Build `t` again where it failed or reported errors (the reviewer installed what was missing):
+   * the panel's Try again. The result kept for it came back however often it was opened.
+   */
+  retry(t: Target): void {
+    const key = keyOf(t);
+    this.results.delete(key);
+    const at = this.queue.findIndex((q) => q.key === key);
+    if (at >= 0) this.queue.splice(at, 1);
+    this.queue.unshift({ t, key, pages: true, why: "now", retry: true });
+    if (this.current && keyOf(this.current) === key) this.render();
+    void this.pump();
+  }
+
   /** Forget results (after setting previews up, or when the project changed under them). */
   refresh(): void {
     this.results.clear();
+    if (this.doc) return void this.buildDocument(false);
     const t = this.current;
     this.current = undefined;
     if (t) this.follow(t);
@@ -184,11 +317,11 @@ export class PreviewPanel implements vscode.Disposable {
     this.running = true;
     try {
       for (let q = this.queue.shift(); q; q = this.queue.shift()) {
-        const { t, key, pages } = q;
+        const { t, key, pages, retry } = q;
         this.active = { key, pages };
         let r: PanelResult;
         try {
-          r = await (this.rendering?.applies(t) ? this.rendering.render(t) : t.project.stet.preview(t.item.id, { pages }));
+          r = await (this.rendering?.applies(t) ? this.rendering.render(t) : t.project.stet.preview(t.item.id, { pages, ...(retry ? { retry } : {}) }));
         } catch (e: any) {
           r = { status: "failed", message: "Stet couldn't build the preview.", log: String(e?.message ?? e) };
         }
@@ -206,17 +339,31 @@ export class PreviewPanel implements vscode.Disposable {
 
   /** Another page for the page viewer: rendered in the container, then handed to the webview. */
   private async sendPage(version: unknown, n: number): Promise<void> {
+    if (version !== "after" && version !== "before") return;
+    // The page of what is shown: the whole document's, or the change's.
+    const d = this.doc;
     const t = this.current;
     const r = t && this.results.get(keyOf(t));
-    if (!t || !this.panel || r?.status !== "ready" || !r.pages || (version !== "after" && version !== "before")) return;
-    const got = await t.project.stet.previewPage(r.pages.base, r.pages.key, version, n).catch(() => null);
-    if (!this.panel || this.current !== t) return;
-    if (!got || !inPreviewCache(t.project, got.file)) return void this.panel.webview.postMessage({ type: "page", version, n, error: true });
+    const from = d
+      ? d.result?.status === "ready"
+        ? { project: d.project, base: d.result.base, key: d.result.key }
+        : null
+      : t && r?.status === "ready" && r.pages
+        ? { project: t.project, base: r.pages.base, key: r.pages.key }
+        : null;
+    if (!from || !this.panel) return;
+    const got = await from.project.stet.previewPage(from.base, from.key, version, n).catch(() => null);
+    if (!this.panel || this.doc !== d || this.current !== t) return;
+    if (!got || !inPreviewCache(from.project, got.file)) return void this.panel.webview.postMessage({ type: "page", version, n, error: true });
     const src = `${this.panel.webview.asWebviewUri(vscode.Uri.file(got.file))}`;
     void this.panel.webview.postMessage({ type: "page", version, n, src, width: got.width, height: got.height });
   }
 
   private render(): void {
+    if (this.panel && this.doc) {
+      this.renderDocument(this.doc);
+      return;
+    }
     const t = this.current;
     if (!this.panel || !t) return;
     let r = this.results.get(keyOf(t));
@@ -261,6 +408,32 @@ export class PreviewPanel implements vscode.Disposable {
     });
   }
 
+  private renderDocument(d: NonNullable<PreviewPanel["doc"]>): void {
+    if (!this.panel) return;
+    const w = this.panel.webview;
+    const own = (...p: string[]) => vscode.Uri.joinPath(this.extensionUri, ...p);
+    w.options = { enableScripts: true, localResourceRoots: [own("dist"), own("media"), vscode.Uri.file(previewCacheRoot(d.project))] };
+    const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    this.panel.title = `Preview: all changes${several ? ` (${d.project.name})` : ""}`;
+    const items = new Map(d.project.snapshot.items.map((i) => [i.id, i]));
+    const describe = (id: string) => {
+      const i = items.get(id);
+      if (!i) return "";
+      const [was, now] = changeSummary(i.oldText, i.draft ?? i.newText, 40);
+      return !i.oldText ? `“${now}” inserted` : !(i.draft ?? i.newText) ? `“${was}” deleted` : `“${was}” → “${now}”`;
+    };
+    w.html = documentPage({
+      ...(several ? { project: d.project.name } : {}),
+      result: d.result,
+      describe,
+      ...(d.around ? { start: d.around } : {}),
+      cspSource: w.cspSource,
+      nonce: randomBytes(16).toString("hex"),
+      script: `${w.asWebviewUri(own("dist", "preview.js"))}`,
+      style: `${w.asWebviewUri(own("media", "preview.css"))}`,
+    });
+  }
+
   dispose(): void {
     this.panel?.dispose();
   }
@@ -296,6 +469,12 @@ export async function previewNotice(env: PreviewEnv, memo: vscode.Memento, proje
 }
 
 export const previewCacheRoot = (p: Project) => join(p.storeRoot, "previews");
+
+/** What the whole document's preview is built from: the changes to decide, where they are, and their wording. */
+export function documentSig(p: Project): string {
+  const live = (p.snapshot?.items ?? []).filter(isLiveItem).map((i) => [i.id, i.baseCommit, i.range.start, i.range.end, i.draft ?? i.newText]);
+  return createHash("sha256").update(JSON.stringify(live)).digest("hex").slice(0, 16);
+}
 
 /** Where a rendered change's files are: the user's working copy before it, the agent's workspace after it. */
 function renderedTrees(t: Target): { before: string; after: string } {

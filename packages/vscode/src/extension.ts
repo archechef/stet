@@ -27,7 +27,7 @@ import { ReviewCommands } from "./commands/review.js";
 import { ViewOptions } from "./commands/view.js";
 import { Threads } from "./comments.js";
 import type { El } from "./common.js";
-import { DiffContent, EditorIntegration, type Host, inlineProblems, Locator } from "./editor.js";
+import { DiffContent, EditorIntegration, fixScope, type Host, inlineProblems, Locator } from "./editor.js";
 import { EDIT_SCHEME, EditFiles } from "./edits.js";
 import { clearOutput, errorText, output, warn } from "./log.js";
 import {
@@ -149,6 +149,8 @@ export class StetExtension implements Host, vscode.Disposable {
       (p, missing) => void this.previews.offerExtras(p, missing),
       ctx.extensionUri,
       { applies: (t) => isRendered(t.project, t.item), render: (t) => this.previews.renderMarkdown(t) },
+      // A change picked in the whole document's view: shown in its file, the focus left on the preview.
+      (p, id) => void this.navigation.showItem({ path: p.mainPath, id }, true),
     );
     // Several changes can be selected (Ctrl/Shift+click) and accepted or rejected together.
     this.tree = vscode.window.createTreeView("stet.review", { treeDataProvider: this.panel, showCollapseAll: true, canSelectMany: true });
@@ -182,6 +184,11 @@ export class StetExtension implements Host, vscode.Disposable {
           this.panel.historyChanged.fire(undefined);
         }
         if (e.affectsConfiguration("workbench.colorCustomizations")) void this.view.updateHighlightContext();
+        // Settings that can hide inline proposals: checked again, and a notice may come again.
+        if (e.affectsConfiguration("editor.inlayHints") || e.affectsConfiguration("editor.wordWrap") || e.affectsConfiguration("stet.newTextStyle")) {
+          this.inlineAsked.clear();
+          this.checkActiveInline();
+        }
         // Only the projects whose setting changed: in a multi-root workspace each folder has its own.
         for (const p of this.projects.values()) if (e.affectsConfiguration("stet.shareEdits", vscode.Uri.file(p.mainPath))) void this.applyShareMode(p, true);
       }),
@@ -279,21 +286,56 @@ export class StetExtension implements Host, vscode.Disposable {
     await this.onProjectChanged();
   }
 
-  /** Settings that hide inline proposals in a project file: say so once, with a fix for that language. */
+  /** Notices of hidden proposals shown in this window (not again until a setting they're about changes). */
+  private readonly inlineAsked = new Set<string>();
+
+  /**
+   * Settings that hide inline proposals in a project file: say so, with a fix for that language,
+   * once there are proposals in it to hide. Checked when the file gets focus, when proposals arrive
+   * while it has it, and when the settings change; it was checked on focus only, so a proposal
+   * arriving in the open file stayed hidden without a word (interop review v0.24.0).
+   */
   private async checkInline(doc: vscode.TextDocument): Promise<void> {
     const project = this.projectFor(doc.uri);
     if (!project || !setting("inlineChanges")) return;
-    for (const p of inlineProblems(doc)) {
+    const problems = inlineProblems(doc);
+    if (!problems.length || !(await this.locator.locate(doc)).some((l) => l.item.newText.trim())) return;
+    for (const p of problems) {
       const memo = `stet.inlineNotice:${p.key}:${doc.languageId}`;
-      if (this.ctx.globalState.get<boolean>(memo)) continue;
-      await this.ctx.globalState.update(memo, true);
+      if (this.ctx.globalState.get<boolean>(memo) || this.inlineAsked.has(memo)) continue;
+      this.inlineAsked.add(memo);
+      // Where the value in effect comes from: a fix in the user's settings is no fix if the workspace sets it.
+      const cfg = () => vscode.workspace.getConfiguration("editor", { uri: doc.uri, languageId: doc.languageId });
+      const scope = fixScope(cfg().inspect(p.setting));
       const fix = `Fix for ${doc.languageId} files`;
-      const pick = await vscode.window.showInformationMessage(`Stet: ${p.message}`, fix, "Leave it");
-      if (pick === fix) {
-        // In the user's settings, for this language only.
-        await vscode.workspace.getConfiguration("editor", { languageId: doc.languageId }).update(p.setting, p.value, vscode.ConfigurationTarget.Global, true);
+      const leave = "Leave it";
+      const pick = await vscode.window.showInformationMessage(`Stet: ${p.message} The fix sets it to “${p.value}” in ${scope.name}.`, fix, leave);
+      if (pick === leave) await this.ctx.globalState.update(memo, true);
+      if (pick !== fix) continue;
+      const target = {
+        global: vscode.ConfigurationTarget.Global,
+        workspace: vscode.ConfigurationTarget.Workspace,
+        workspaceFolder: vscode.ConfigurationTarget.WorkspaceFolder,
+      }[scope.target];
+      try {
+        await cfg().update(p.setting, p.value, target, true);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`Stet couldn't change editor.${p.setting} in ${scope.name}: ${e instanceof Error ? e.message : String(e)}`);
+        continue;
       }
+      // Whether it took effect for this file.
+      const now = cfg().get(p.setting);
+      if (now !== p.value)
+        void vscode.window.showWarningMessage(
+          `Stet set editor.${p.setting} for ${doc.languageId} files in ${scope.name}, but it is still “${String(now)}” for ${vscode.workspace.asRelativePath(doc.uri)}. Look for it in your settings (Preferences: Open Settings).`,
+        );
     }
+  }
+
+  /** `checkInline` for the file in the active editor. */
+  private checkActiveInline(): void {
+    const ed = vscode.window.activeTextEditor;
+    if (ed && ed.document.uri.scheme === "file") void this.checkInline(ed.document);
   }
 
   /** A change's hover as in the file (set once the editor integration exists). */
@@ -390,6 +432,10 @@ export class StetExtension implements Host, vscode.Disposable {
     this.panel.treeChanged.fire(undefined);
     void this.review.refresh();
     void this.edits.refresh();
+    // A draft saved for the change the preview shows: it is built again with that wording.
+    this.preview.recheck();
+    // New proposals in the file in front: hidden ones are said so now, not at the next focus.
+    this.checkActiveInline();
     for (const d of vscode.workspace.textDocuments) if (d.uri.scheme === DIFF_SCHEME) this.diffContent.fire(d.uri);
     void this.reviewing.updateFileContext();
     this.panel.historyChanged.fire(undefined);
@@ -628,8 +674,8 @@ export class StetExtension implements Host, vscode.Disposable {
     for (const d of vscode.workspace.textDocuments) {
       if (!d.isDirty || of(d.uri) !== p) continue;
       const mine =
-        (d.uri.scheme === REVIEW_SCHEME && files.includes(d.uri.path.replace(/^\//, ""))) ||
-        (d.uri.scheme === EDIT_SCHEME && ids.some((id) => id.toUpperCase() === (d.uri.path.split("/")[1] ?? "").toUpperCase()));
+        (d.uri.scheme === REVIEW_SCHEME && files.includes(ReviewFiles.fileOf(d.uri))) ||
+        (d.uri.scheme === EDIT_SCHEME && ids.some((id) => id.toUpperCase() === EditFiles.idOf(d.uri).toUpperCase()));
       if (mine && !(await d.save())) return false;
     }
     return true;
@@ -769,6 +815,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<TestApi> {
     inOrder((a) => ext.undos.undo(a)),
   );
   reg("stet.preview", (a) => ext.previews.showPreview(a));
+  reg("stet.previewAll", (a) => ext.previews.showDocumentPreview(a));
   reg("stet.previewRendered", (a) => ext.previews.showPreview(a));
   reg("stet.openAgentProject", () => ext.openAgentProject());
   reg(

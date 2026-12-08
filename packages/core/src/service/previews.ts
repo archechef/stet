@@ -5,9 +5,16 @@ import { type StetConfig, validateConfig } from "../config.js";
 import { notFound, StetError } from "../errors.js";
 import { documentProfile, hasPdfPreview, type LanguageProfile } from "../lang/index.js";
 import type { SetupAction } from "../lang/profile.js";
-import { type Item, isLive, linkedRest } from "../model.js";
+import { compareItemIds, type Item, isLive, linkedRest } from "../model.js";
 import { imbalance, type ProfileOf } from "../parts.js";
-import { PreviewBuilder, type PreviewChange, type PreviewFile, type PreviewRequest, type PreviewResult } from "../preview/builder.js";
+import {
+  type DocumentPreviewResult,
+  PreviewBuilder,
+  type PreviewChange,
+  type PreviewFile,
+  type PreviewRequest,
+  type PreviewResult,
+} from "../preview/builder.js";
 import { detectPreviewEnv, type PreviewEnv, setupPreviewImage } from "../preview/env.js";
 import type { Stet } from "../service.js";
 import { sha256 } from "../text.js";
@@ -107,8 +114,11 @@ export class Previews {
    * preview cache). Text changes in .tex files only; slow (it compiles), so callers show the
    * change first and the preview once it is ready. `pages`: with the page view (whole pages, the
    * changed words marked), which a hover doesn't need; rendered from the same build when asked for.
+   * `retry`: build again what failed or reported errors (after installing a missing package).
    */
-  async preview(id: string, opts: { pages?: boolean } = {}): Promise<PreviewResult> {
+  async preview(id: string, opts: { pages?: boolean; retry?: boolean } = {}): Promise<PreviewResult> {
+    // A second early: file times lag the clock a little, and a build made now must count as new.
+    const retry = opts.retry ? { retry: Date.now() - 1000 } : {};
     const item = await this.stet.store.getItem(id.toUpperCase());
     if (!item) throw notFound(`Unknown item '${id}'.`);
     const { cfg, builder } = await this.current();
@@ -143,18 +153,7 @@ export class Previews {
       const texts = others.filter((i) => i.kind === "modify");
       const changes = [await change(item), ...(await Promise.all(texts.map(change)))];
       if (changes.some((c) => !c)) return null;
-      const files: PreviewFile[] = [];
-      for (const i of others.filter((x) => x.kind !== "modify")) {
-        if (i.kind === "rename-file" && i.oldFile) files.push({ file: i.oldFile, text: null, eol: "lf" });
-        const eol = i.kind === "rename-file" ? ((await this.stet.textAt(i.baseCommit, i.oldFile!))?.eol ?? "lf") : "lf";
-        files.push({ file: i.file, text: i.kind === "delete-file" ? null : i.newText, eol });
-      }
-      // Binary files (an image the document shows): written byte for byte from git. They were
-      // left out, and a document showing an image the change adds didn't compile (feedback 2026-12-07).
-      for (const i of all.filter((x) => x.kind === "binary")) {
-        if (i.oldFile) files.push({ file: i.oldFile, text: null, eol: "lf" });
-        files.push(i.newBlob ? { file: i.file, text: null, eol: "lf", blob: i.newBlob } : { file: i.file, text: null, eol: "lf" });
-      }
+      const files = await this.wholeFiles(all);
       const sig = [
         ...changes.map((c) => `${c!.file}:${c!.range.start}:${c!.range.end}:${c!.newText}`),
         ...files.map((f) => `${f.file}=${f.blob ? `blob:${f.blob}` : f.text === null ? "-" : sha256(f.text)}`),
@@ -207,17 +206,109 @@ export class Previews {
     for (const t of tries) {
       const req = t === tries[0] ? first : await request(t.others, t.tag);
       if (!req) continue;
-      const r = await builder.preview(req);
+      const r = await builder.preview(req, retry);
       if (r.status !== "ready" && (r.status !== "failed" || r.cause !== "change")) return r; // the base itself, or no spot
       const note = t.others.length ? t.note(t.others) : "";
       if (!best || errors(r) < errors(best.r)) best = { r, note, req };
       if (r.status === "ready" && !r.warning) break;
     }
     // The page view of the one shown only: the builds tried before it need none.
-    const r = opts.pages && best!.r.status === "ready" && !best!.r.pages ? await builder.preview(best!.req, { pages: true }) : best!.r;
+    const r = opts.pages && best!.r.status === "ready" && !best!.r.pages ? await builder.preview(best!.req, { pages: true, ...retry }) : best!.r;
     if (r.status !== "ready") return tries.length > 1 ? { ...r, message: `${r.message} Not together with the other changes of its round either.` } : r;
     const note = best!.note;
     return note ? { ...r, note } : r;
+  }
+
+  /**
+   * Whole files a set of changes adds, deletes, renames or replaces (`PreviewRequest.files`): the
+   * changes that aren't edits of a text.
+   */
+  private async wholeFiles(all: Item[]): Promise<PreviewFile[]> {
+    const files: PreviewFile[] = [];
+    for (const i of all.filter((x) => x.kind !== "modify" && x.kind !== "binary")) {
+      if (i.kind === "rename-file" && i.oldFile) files.push({ file: i.oldFile, text: null, eol: "lf" });
+      const eol = i.kind === "rename-file" ? ((await this.stet.textAt(i.baseCommit, i.oldFile!))?.eol ?? "lf") : "lf";
+      files.push({ file: i.file, text: i.kind === "delete-file" ? null : i.newText, eol });
+    }
+    // Binary files (an image the document shows): written byte for byte from git. They were
+    // left out, and a document showing an image the change adds didn't compile (feedback 2026-12-07).
+    for (const i of all.filter((x) => x.kind === "binary")) {
+      if (i.oldFile) files.push({ file: i.oldFile, text: null, eol: "lf" });
+      files.push(i.newBlob ? { file: i.file, text: null, eol: "lf", blob: i.newBlob } : { file: i.file, text: null, eol: "lf" });
+    }
+    return files;
+  }
+
+  /**
+   * The whole document with every change still to be decided, as accepting them all would make it
+   * (the reviewer's saved wording where there is one): its pages, and where each change is on them.
+   * Changes are applied against one base commit: `around`'s, else the one most of them have. Those
+   * proposed against another, or overlapping one taken already, are listed in `left`. `around`
+   * also says which document it is, when the project has several. `retry`: as for `preview`.
+   */
+  async previewDocument(opts: { around?: string; retry?: boolean } = {}): Promise<DocumentPreviewResult> {
+    const { cfg, builder } = await this.current();
+    const doc = documentProfile(cfg);
+    if (!doc.typesetter || !builder) return { status: "no-spot", message: noPreviews(doc) };
+    const live = (await this.stet.store.items()).filter((i) => isLive(i.status)).sort((a, b) => compareItemIds(a.id, b.id));
+    const isTex = (i: Item) => i.kind === "modify" && hasPdfPreview(cfg, this.stet.profile(cfg, i.file), i.file);
+    const anchor = opts.around ? live.find((i) => i.id === opts.around!.toUpperCase()) : undefined;
+    if (opts.around && !anchor) throw notFound(`No change ${opts.around.toUpperCase()} to be decided.`);
+    // The base: the given change's, else the one most text changes were proposed against.
+    const counts = new Map<string, number>();
+    for (const i of live.filter(isTex)) counts.set(i.baseCommit, (counts.get(i.baseCommit) ?? 0) + 1);
+    const base = anchor?.baseCommit ?? [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (!base) return { status: "no-spot", message: `No changes to ${doc.typesetter.sourceName} to preview: none is waiting for a decision.` };
+    const left: { id: string; reason: string }[] = [];
+    for (const i of live.filter((x) => x.baseCommit !== base))
+      left.push({ id: i.id, reason: "proposed against another version of the project (its agent's next sync brings it to this one)" });
+    // Changes of a text that overlap one taken already: left out (the earlier taken first).
+    const texts: Item[] = [];
+    for (const i of live.filter((x) => x.baseCommit === base && x.kind === "modify")) {
+      const hit = texts.find((t) => t.file === i.file && t.range.start < i.range.end && i.range.start < t.range.end);
+      if (hit) left.push({ id: i.id, reason: `overlaps ${hit.id}, which is in the preview` });
+      else texts.push(i);
+    }
+    const shown = texts.filter(isTex);
+    if (!shown.length) return { status: "no-spot", message: `No changes to ${doc.typesetter.sourceName} to preview with this base.` };
+    const changes: PreviewChange[] = [];
+    const ids: string[] = [];
+    for (const i of texts) {
+      const t = await this.stet.textAt(i.baseCommit, i.file);
+      if (!t) {
+        left.push({ id: i.id, reason: `${i.file} isn't in the version it was proposed against` });
+        continue;
+      }
+      changes.push({ file: i.file, baseText: t.text, eol: t.eol, range: i.range, newText: i.draft ?? i.newText });
+      ids.push(i.id);
+    }
+    if (!ids.length) return { status: "no-spot", message: "None of the changes is in the version it was proposed against." };
+    const files = await this.wholeFiles(live.filter((x) => x.baseCommit === base && x.kind !== "modify"));
+    const target = Math.max(0, anchor ? ids.indexOf(anchor.id) : ids.findIndex((id) => shown.some((i) => i.id === id)));
+    const now = await this.stet
+      .workingView()
+      .read(changes[target]!.file)
+      .catch(() => null);
+    const atBase = changes[target]!.baseText;
+    const sig = [
+      ...changes.map((c) => `${c.file}:${c.range.start}:${c.range.end}:${c.newText}`),
+      ...files.map((f) => `${f.file}=${f.blob ? `blob:${f.blob}` : f.text === null ? "-" : sha256(f.text)}`),
+    ].join("\u0000");
+    const req = {
+      base,
+      key: `all-${sha256(sig).slice(0, 16)}`,
+      changes,
+      ids,
+      target,
+      ...(files.length ? { files } : {}),
+      ...(now && "text" in now && now.text !== atBase ? { current: now.text } : {}),
+    };
+    // A second early: file times lag the clock a little, and a build made now must count as new.
+    const r = await builder.documentPreview(req, opts.retry ? { retry: Date.now() - 1000 } : {});
+    // Only the changes of the document's own sources are shown; the others are in the build.
+    if (r.status !== "ready") return r;
+    const ofDoc = new Set(shown.map((i) => i.id));
+    return { ...r, changes: r.changes.filter((c) => ofDoc.has(c.id)), ...(left.length ? { left: left.sort((a, b) => compareItemIds(a.id, b.id)) } : {}) };
   }
 
   /**

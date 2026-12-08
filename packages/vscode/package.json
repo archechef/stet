@@ -412,6 +412,12 @@
         "icon": "$(file-pdf)"
       },
       {
+        "command": "stet.previewAll",
+        "title": "PDF preview of all changes",
+        "category": "Stet",
+        "icon": "$(files)"
+      },
+      {
         "command": "stet.previewRendered",
         "title": "Rendered preview",
         "category": "Stet",
@@ -593,6 +599,11 @@
           "group": "1_agents@1"
         },
         {
+          "command": "stet.previewAll",
+          "when": "view == stet.review && stet.active",
+          "group": "2_tools@0"
+        },
+        {
           "command": "stet.refresh",
           "when": "view == stet.review",
           "group": "2_tools@1"
@@ -666,6 +677,11 @@
         },
         {
           "command": "stet.preview",
+          "when": "view == stet.review && viewItem =~ /^item\\.live\\.modify\\.pdf/",
+          "group": "3_view@2"
+        },
+        {
+          "command": "stet.previewAll",
           "when": "view == stet.review && viewItem =~ /^item\\.live\\.modify\\.pdf/",
           "group": "3_view@2"
         },
@@ -1142,6 +1158,12 @@
       {
         "key": "p",
         "command": "stet.preview",
+        "when": "focusedView == stet.review && !inputFocus",
+        "args": "panel"
+      },
+      {
+        "key": "shift+p",
+        "command": "stet.previewAll",
         "when": "focusedView == stet.review && !inputFocus",
         "args": "panel"
       },

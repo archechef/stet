@@ -119,6 +119,41 @@ export interface PageView {
   before: PageSide | null;
 }
 
+/** Where one change is on a page of one version of the whole document, with its marks. */
+export interface ChangeSpot extends PageMarks {
+  page: number;
+}
+
+/** A change in the whole document's preview: where it is before and after (null: not found on the pages). */
+export interface DocumentChange {
+  id: string;
+  file: string;
+  after: ChangeSpot | null;
+  before: ChangeSpot | null;
+}
+
+/**
+ * The whole document with every change applied (`PreviewBuilder.documentPreview`): where each
+ * change is in either version, and the pages' count. Pages come from `page(base, key, …)`.
+ */
+export type DocumentPreviewResult =
+  | {
+      status: "ready";
+      base: string;
+      key: string;
+      /** The document compiled (its main file). */
+      root: string;
+      typesetter: string;
+      pages: { after: number; before: number };
+      /** In the order given: each change of the preview. */
+      changes: DocumentChange[];
+      /** Changes not in the preview, and why (another base, overlapping one that is). Set by the service. */
+      left?: { id: string; reason: string }[];
+      warning?: { message: string; log: string; count: number; missing?: Missing };
+      marksVersion?: number;
+    }
+  | Exclude<PreviewResult, { status: "ready" }>;
+
 /** One change applied for a preview: a file's text at the base (LF), its line endings, and the edit. */
 export interface PreviewChange {
   file: string;
@@ -222,7 +257,7 @@ export class PreviewBuilder {
    * page view (whole pages with the changed words marked): a hover needs only the region, so the
    * pages are rendered when a page viewer asks, from the same build (performance review 27bf2c8, 5).
    */
-  async preview(req: PreviewRequest, opts: { pages?: boolean; trace?: PreviewTrace } = {}): Promise<PreviewResult> {
+  async preview(req: PreviewRequest, opts: { pages?: boolean; trace?: PreviewTrace; retry?: number } = {}): Promise<PreviewResult> {
     if (this.env.status !== "ready") return { status: "unavailable", message: this.env.message, ...(this.env.fix ? { fix: this.env.fix } : {}) };
     // Both name folders: a commit hash and an item id with a hash, nothing else.
     if (!/^[0-9a-f]{40,64}$/.test(req.base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(req.key)) {
@@ -238,11 +273,15 @@ export class PreviewBuilder {
     const baseDir = this.baseDir(req.base);
     const itemDir = join(baseDir, "items", `${req.key}-${doc}`);
     const cached = await this.cachedResult(itemDir);
+    // Tried again (`retry`: when): a result that failed or warned is built again, with the builds it
+    // came from that failed or reported errors before then. A package installed since stayed
+    // "not found" until the cache was cleared by hand (interop review v0.24.0).
+    const redo = opts.retry !== undefined && !!cached && (cached.status !== "ready" || !!cached.warning);
     const r =
-      cached ??
+      (redo ? null : cached) ??
       (await this.once(itemDir, async () => {
-        const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root));
-        const result = await this.buildItem(req, base, baseDir, itemDir, opts.trace);
+        const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root, opts.retry));
+        const result = await this.buildItem(req, base, baseDir, itemDir, opts.trace, opts.retry);
         await mkdir(itemDir, { recursive: true });
         await replaceFile(join(itemDir, "result.json"), JSON.stringify(result.status === "ready" ? { ...result, marksVersion: MARKS_VERSION } : result));
         return result;
@@ -375,12 +414,144 @@ export class PreviewBuilder {
     }
   }
 
+  /**
+   * The whole document with every change of `req` applied (`ids`: the changes' ids, in order),
+   * compiled once: its pages, and where each change is on them in either version, marked as in a
+   * single change's page view. `req.target`: the change whose file says which document it is.
+   */
+  async documentPreview(req: PreviewRequest & { ids: string[] }, opts: { retry?: number } = {}): Promise<DocumentPreviewResult> {
+    if (this.env.status !== "ready") return { status: "unavailable", message: this.env.message, ...(this.env.fix ? { fix: this.env.fix } : {}) };
+    if (!/^[0-9a-f]{40,64}$/.test(req.base) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(req.key) || req.ids.length !== req.changes.length) {
+      return { status: "unavailable", message: "These changes' records look damaged; no preview." };
+    }
+    const target = req.changes[req.target]!;
+    const files = await this.sourcesAt(req.base);
+    const seen = req.current !== undefined && files.has(target.file) ? new Map(files).set(target.file, req.current) : files;
+    const root = this.ts.detectRoot(seen, this.cfg, target.file);
+    if (!root) return this.noDocument(target.file, seen) as DocumentPreviewResult;
+    const doc = docKey(root);
+    const baseDir = this.baseDir(req.base);
+    const itemDir = join(baseDir, "items", `${req.key}-${doc}`);
+    const cached = await readJson<DocumentPreviewResult>(join(itemDir, "result.json"));
+    const usable =
+      cached && (cached.status !== "ready" || (cached.marksVersion === MARKS_VERSION && cached.key === basename(itemDir) && cached.base === req.base));
+    const redo = opts.retry !== undefined && !!cached && (cached.status !== "ready" || !!cached.warning);
+    if (usable && !redo) return cached;
+    return this.once(itemDir, async () => {
+      const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root, opts.retry));
+      const result = await this.buildDocument(req, base, baseDir, itemDir, opts.retry);
+      await mkdir(itemDir, { recursive: true });
+      await replaceFile(join(itemDir, "result.json"), JSON.stringify(result.status === "ready" ? { ...result, marksVersion: MARKS_VERSION } : result));
+      return result;
+    });
+  }
+
+  private async buildDocument(
+    req: PreviewRequest & { ids: string[] },
+    base: { dir: string; root: string; pdf: string | null; log: string },
+    baseDir: string,
+    itemDir: string,
+    retry?: number,
+  ): Promise<DocumentPreviewResult> {
+    if (!base.pdf) return this.failure("base", "Your document doesn't compile without these changes either.", base.log) as DocumentPreviewResult;
+    const applied = applyChanges(req.changes, req.target);
+    const overlap: DocumentPreviewResult = { status: "failed", cause: "change", message: "The changes overlap; Stet can't apply them together.", log: "" };
+    if (!applied) return overlap;
+    for (const f of req.files ?? []) if (applied.files.has(f.file) || !isSafeRepoPath(f.file)) return overlap;
+    await mkdir(itemDir, { recursive: true });
+    const built = await this.compiledDoc(req, applied.files, base, baseDir, retry);
+    if (!built.pdf) return this.failure("change", "The document doesn't compile with these changes.", built.log) as DocumentPreviewResult;
+    this.inUse.add(built.dir);
+    const [afterRun, beforeRun] = [openIsolated(this.env, this.cfg, this.ts, built.dir), openIsolated(this.env, this.cfg, this.ts, join(base.dir, "src"))];
+    try {
+      // Its PDF for its pages (the compiled document may be pruned), and the document it was
+      // built in, for the pages before (`page`).
+      await cp(join(built.dir, built.pdf), join(itemDir, "after.pdf"), { mode: constants.COPYFILE_FICLONE });
+      await replaceFile(join(itemDir, "pages.json"), JSON.stringify({ doc: docKey(base.root) }));
+      const count = async (run: IsolatedSession["run"], work: string, pdf: string) =>
+        Number(/^Pages:\s+(\d+)/m.exec((await run(work, ["pdfinfo", pdf])).stdout)?.[1] ?? 0);
+      const words = async (run: IsolatedSession["run"], work: string, pdf: string, n: number) => {
+        if (!n) return [];
+        const r = await run(work, ["pdftotext", "-bbox-layout", "-f", "1", "-l", String(n), pdf, "-"]);
+        return r.code === 0 ? parseWords(r.stdout, 1) : [];
+      };
+      const [nAfter, nBefore] = await Promise.all([count(afterRun.run, built.dir, built.pdf), count(beforeRun.run, join(base.dir, "src"), base.pdf)]);
+      const [aWords, bWords] = await Promise.all([
+        words(afterRun.run, built.dir, built.pdf, nAfter),
+        words(beforeRun.run, join(base.dir, "src"), base.pdf, nBefore),
+      ]);
+      // What differs between the two versions, the whole document at once; each change marks
+      // the differences where it is (`pageMarks`), as on a single change's page.
+      const { inserted, removed } = wordDiff(bWords, aWords);
+      const lines = (text: string, from: number, to: number) => [lineOf(text, from), lineOf(text, Math.max(from, to - 1))];
+      const plain = (t: string) => this.ts.plainWords(t);
+      const spot = (words: PdfWord[], differ: PdfWord[], boxes: SyncBox[] | null, span: Span3): ChangeSpot | null => {
+        if (!boxes?.length) return null;
+        const { page, located } = locateChanges(words, boxes, [span], plain);
+        return { page, ...pageMarks(words, differ, located, page, boxes) };
+      };
+      const changes: DocumentChange[] = [];
+      for (const [k, c] of req.changes.entries()) {
+        const id = req.ids[k]!;
+        if (this.ts.noSpot(c.baseText, c.range.start, c.file === base.root)) {
+          changes.push({ id, file: c.file, after: null, before: null });
+          continue;
+        }
+        const text = applied.files.get(c.file)!;
+        const at = applied.starts[k]!;
+        const whole = shownWhole(c.baseText.slice(c.range.start, c.range.end), c.newText, this.tokenize);
+        const [aBoxes, bBoxes] = await Promise.all([
+          this.ts.locate(afterRun.run, built.dir, built.pdf, c.file, lines(text, at, at + c.newText.length), base.root),
+          this.ts.locate(beforeRun.run, join(base.dir, "src"), base.pdf, c.file, lines(c.baseText, c.range.start, c.range.end), base.root),
+        ]);
+        changes.push({
+          id,
+          file: c.file,
+          after: spot(aWords, inserted, aBoxes, around(text, at, at + c.newText.length, whole)),
+          before: spot(bWords, removed, bBoxes, around(c.baseText, c.range.start, c.range.end, whole)),
+        });
+      }
+      await utimes(baseDir, new Date(), new Date()).catch(() => undefined);
+      const known = new Set(this.ts.errorsOf(base.log));
+      const fresh = this.ts.errorsOf(built.log).filter((e) => !known.has(e));
+      return {
+        status: "ready",
+        base: req.base,
+        key: basename(itemDir),
+        root: base.root,
+        typesetter: this.ts.name,
+        pages: { after: nAfter, before: nBefore },
+        changes,
+        ...(fresh.length
+          ? {
+              warning: {
+                message: `${this.ts.name} reported ${fresh.length === 1 ? "an error" : `${fresh.length} errors`} with these changes that the document doesn't have without them.`,
+                log: this.ts.excerpt(built.log),
+                count: fresh.length,
+                ...this.missingIn(built.log),
+              },
+            }
+          : {}),
+      };
+    } finally {
+      this.inUse.delete(built.dir);
+      await Promise.all([afterRun.close(), beforeRun.close()]);
+    }
+  }
+
   /** The folder of a base commit's builds, for this identity. */
   private baseDir(base: string): string {
     return join(this.root, this.identity ? `${base}-${this.identity}` : base);
   }
 
   /** Run `fn` once per key at a time in this process; later callers share the result. */
+  /** A build to make again on a retry at `retry`: made before then, and it failed or reported errors. */
+  private async staleBuild(file: string, build: { pdf: string | null; log: string }, retry: number | undefined): Promise<boolean> {
+    if (retry === undefined || (build.pdf && !this.ts.errorsOf(String(build.log ?? "")).length)) return false;
+    const made = await stat(file).catch(() => null);
+    return !!made && made.mtimeMs < retry;
+  }
+
   private once<T>(key: string, fn: () => Promise<T>): Promise<T> {
     let p = this.building.get(key) as Promise<T> | undefined;
     if (!p) {
@@ -391,11 +562,21 @@ export class PreviewBuilder {
   }
 
   /** Export and compile the base once per base commit and document (`root`). */
-  private async buildBase(base: string, baseDir: string, root: string): Promise<{ dir: string; root: string; pdf: string | null; log: string }> {
+  private async buildBase(
+    base: string,
+    baseDir: string,
+    root: string,
+    retry?: number,
+  ): Promise<{ dir: string; root: string; pdf: string | null; log: string }> {
     const dir = join(baseDir, `base-${docKey(root)}`);
     const done = join(dir, "build.json");
-    const prior = await readJson(done);
-    if (prior) return { dir, ...prior };
+    const prior = await readJson<{ root: string; pdf: string | null; log: string }>(done);
+    if (prior && !(await this.staleBuild(done, prior, retry))) return { dir, ...prior };
+    if (prior) {
+      // Built again: its pages too, rendered from the build that failed.
+      await rm(dir, { recursive: true, force: true });
+      await rm(join(baseDir, `pages-${docKey(root)}`), { recursive: true, force: true });
+    }
     await mkdir(baseDir, { recursive: true });
     await this.prune(baseDir);
     const tmp = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
@@ -419,6 +600,7 @@ export class PreviewBuilder {
     baseDir: string,
     itemDir: string,
     trace?: PreviewTrace,
+    retry?: number,
   ): Promise<PreviewResult> {
     if (!base.pdf) return this.failure("base", "Your document doesn't compile without this change either.", base.log);
     const target = req.changes[req.target]!;
@@ -431,7 +613,7 @@ export class PreviewBuilder {
     await mkdir(itemDir, { recursive: true });
     // The document these changes make, compiled once: the other changes of a linked part, or of
     // a round shown together, make the same one (performance review 27bf2c8, 7).
-    const doc = await this.compiledDoc(req, applied.files, base, baseDir);
+    const doc = await this.compiledDoc(req, applied.files, base, baseDir, retry);
     if (!doc.pdf) return this.failure("change", "The document doesn't compile with this change.", doc.log);
     this.inUse.add(doc.dir);
     try {
@@ -528,6 +710,7 @@ export class PreviewBuilder {
     files: Map<string, string>,
     base: { dir: string; root: string },
     baseDir: string,
+    retry?: number,
   ): Promise<{ dir: string; pdf: string | null; log: string }> {
     const eolOf = (file: string) => req.changes.find((c) => c.file === file)!.eol;
     const written = [
@@ -541,10 +724,12 @@ export class PreviewBuilder {
     const tree = join(dir, "src");
     return this.once(dir, async () => {
       const prior = await readJson<{ pdf: string | null; log: string }>(join(dir, "build.json"));
-      if (prior && (prior.pdf === null || safeRel(prior.pdf)) && existsSync(tree)) {
+      const stale = !!prior && (await this.staleBuild(join(dir, "build.json"), prior, retry));
+      if (prior && (prior.pdf === null || safeRel(prior.pdf)) && existsSync(tree) && !stale) {
         await utimes(dir, new Date(), new Date()).catch(() => undefined);
         return { dir: tree, pdf: prior.pdf, log: String(prior.log ?? "") };
       }
+      if (stale) await rm(dir, { recursive: true, force: true });
       await mkdir(join(baseDir, "docs"), { recursive: true });
       await this.pruneDocs(join(baseDir, "docs"));
       const tmp = `${dir}.tmp-${randomBytes(4).toString("hex")}`;

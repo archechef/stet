@@ -41,3 +41,6 @@ pre { white-space: pre-wrap; font-size: .9em; background: var(--vscode-textCodeB
 .rendered.after mark.change { background: var(--vscode-diffEditor-insertedTextBackground, rgba(40, 180, 70, .28)); outline: 1px solid var(--vscode-diffEditor-insertedTextBorder, rgba(40, 160, 60, .7)); }
 .rendered.before mark.change { background: var(--vscode-diffEditor-removedTextBackground, rgba(220, 50, 50, .22)); outline: 1px solid var(--vscode-diffEditor-removedTextBorder, rgba(200, 40, 40, .7)); text-decoration: line-through; }
 body.vscode-high-contrast .rendered mark.change, body.vscode-high-contrast-light .rendered mark.change { outline: 2px dashed var(--vscode-contrastActiveBorder, currentColor); }
+/* The whole document: the change gone to stands out from the others on its page. */
+.mark.current { outline-width: 3px; box-shadow: 0 0 0 2px var(--vscode-focusBorder, rgba(0, 120, 215, .8)); }
+.page.doc { cursor: grab; }

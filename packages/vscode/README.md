@@ -127,6 +127,8 @@ After each decision Stet moves on to the next change, so a review takes one key 
 
 **PDF preview** opens a panel with the whole page where the change lands, opened at it, the changed words highlighted. **After | Before** flips between the versions. Zoom and drag like a PDF viewer (Ctrl/Cmd + wheel, double-click). The hover shows the changed region too.
 
+**PDF preview of all changes** (Stet panel title bar, or `Shift+P`) compiles the whole document with every change still to decide and marks each on its page. Go from one change to the next with `N` and `P` or a click on its mark; Enter shows it in the editor.
+
 Previews compile the agent's text in an isolated [Podman](https://podman.io) container without network access, because LaTeX can read any file you can and put it into the PDF. The first time, Stet offers to set it up; it never downloads anything without your click. On macOS, and on Linux without a standalone TeX Live, the container brings its own TeX Live (about 1 GB). If a package is missing, Stet names it and offers TeX's extra fonts.
 
 ---

@@ -3,7 +3,7 @@
  * to `dist/preview.js` for the browser and type-checked with the DOM's types
  * (`tsconfig.webview.json`). The page gives it its pages as JSON in `#stet-pages`.
  */
-import { frameKey, markNote, pageAlt, viewerKey } from "./keys.js";
+import { changeKey, documentNote, frameKey, markNote, pageAlt, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
@@ -34,6 +34,20 @@ interface Pages {
   before: Side | null;
   what: string;
 }
+/** Where a change is on a page of the whole document. */
+interface Spot {
+  page: number;
+  marks: Mark[];
+  gaps?: Mark[];
+  approx?: Mark[];
+}
+/** The whole document's view: its pages' count, and each change's place in either version. */
+interface DocumentPages {
+  mode: "document";
+  pages: { after: number; before: number };
+  changes: { id: string; label: string; after: Spot | null; before: Spot | null }[];
+  start: string | null;
+}
 /** A page the extension rendered on request (`{ type: "page" }`). */
 interface PageMessage extends Picture {
   type: "page";
@@ -48,9 +62,14 @@ const setupButton = byId("setup");
 if (setupButton) setupButton.onclick = () => vscode.postMessage({ type: "setup" });
 const rootButton = byId("root");
 if (rootButton) rootButton.onclick = () => vscode.postMessage({ type: "root" });
+const retryButton = byId("retry");
+if (retryButton) retryButton.onclick = () => vscode.postMessage({ type: "retry" });
+const allButton = byId("all-changes");
+if (allButton) allButton.onclick = () => vscode.postMessage({ type: "document" });
 const extrasButton = byId("extras");
 if (extrasButton) extrasButton.onclick = () => vscode.postMessage({ type: "extras" });
-const PAGES = JSON.parse(byId("stet-pages")?.textContent || "null") as Pages | null;
+const DATA = JSON.parse(byId("stet-pages")?.textContent || "null") as Pages | DocumentPages | null;
+const PAGES = DATA && !("mode" in DATA) ? DATA : null;
 
 // A rendered change: its marks become highlights; its links don't navigate the panel away.
 for (const r of document.querySelectorAll(".rendered")) markChanges(r);
@@ -197,6 +216,214 @@ for (const f of frames) {
 // The page viewer: one page of one version, the changed words marked, flip and turn pages.
 const frame = frames[0];
 if (PAGES && frame) viewer(PAGES, frame);
+if (DATA && "mode" in DATA && frame) documentViewer(DATA, frame);
+
+/**
+ * The whole document: one page of one version, every change on it marked, the current one more
+ * strongly; the list of changes goes to one (its page, its first mark in the middle), a click on
+ * a mark makes its change the current one and shows it in the editor.
+ */
+function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
+  const sheet = frame.querySelector(".sheet") as HTMLElement;
+  const im = imageOf(sheet);
+  const pageNo = byId("pageno") as HTMLElement;
+  const prev = byId<HTMLButtonElement>("prev") as HTMLButtonElement;
+  const next = byId<HTMLButtonElement>("next") as HTMLButtonElement;
+  const list = byId<HTMLSelectElement>("change") as HTMLSelectElement;
+  const noteEl = byId("marknote");
+  let side: Version = "after";
+  const shown = { after: 1, before: 1 };
+  let current = Math.max(
+    0,
+    doc.changes.findIndex((c) => c.id === doc.start),
+  );
+  const cache: Record<string, Picture> = {};
+  /** Where to put the page once its picture is there: the mark to centre. */
+  let centre: Mark | null = null;
+  const drawn: { box: HTMLElement; id: string }[] = [];
+  const count = (s: Version) => doc.pages[s];
+
+  const setNote = (text: string) => {
+    if (!noteEl) return;
+    noteEl.textContent = text;
+    noteEl.hidden = !text;
+  };
+  const show = (s: Version, n: number, data: Picture) => {
+    side = s;
+    shown[s] = n;
+    for (const m of sheet.querySelectorAll(".mark")) m.remove();
+    drawn.length = 0;
+    if (im.getAttribute("src") !== data.src) {
+      sheet.classList.add("loading");
+      im.addEventListener("load", () => sheet.classList.remove("loading"), { once: true });
+      im.src = data.src;
+    }
+    const draw = (boxes: Mark[], kind: string, id: string) => {
+      for (const b of boxes) {
+        const d = document.createElement("div");
+        d.className = "mark " + kind;
+        d.title = id;
+        d.style.left = (100 * b.x0) / data.width + "%";
+        d.style.top = (100 * b.y0) / data.height + "%";
+        d.style.width = (100 * (b.x1 - b.x0)) / data.width + "%";
+        d.style.height = (100 * (b.y1 - b.y0)) / data.height + "%";
+        sheet.appendChild(d);
+        drawn.push({ box: d, id });
+      }
+    };
+    let marked = 0;
+    doc.changes.forEach((c, k) => {
+      const spot = c[s];
+      if (!spot || spot.page !== n) return;
+      const now = k === current ? " current" : "";
+      if (spot.marks.length) draw(spot.marks, s + now, c.id);
+      else if (spot.gaps?.length) draw(spot.gaps, "gap " + s + now, c.id);
+      else if (spot.approx) draw(spot.approx, "approx" + now, c.id);
+      marked++;
+    });
+    pageNo.textContent = "page " + n + " of " + count(s);
+    prev.disabled = n <= 1;
+    next.disabled = n >= count(s);
+    for (const v of ["after", "before"] as const) {
+      const btn = byId("show-" + v);
+      btn?.classList.toggle("on", v === s);
+      btn?.setAttribute("aria-pressed", String(v === s));
+    }
+    const c = doc.changes[current];
+    const here = c?.[s]?.page === n;
+    setNote(c && here ? documentNote(c.id, s, c[s], false) : "");
+    im.alt =
+      `Page ${n} ${s === "after" ? "with" : "without"} the changes` + (marked ? `, ${marked} change${marked > 1 ? "s" : ""} marked` : ", no change marked");
+    const m = centre;
+    centre = null;
+    if (m) {
+      const go = () => {
+        const h = sheet.clientHeight;
+        const max = frame.scrollHeight - frame.clientHeight;
+        if (max > 0) fy = clamp(((m.y0 / data.height) * h - frame.clientHeight / 2) / max, 0, 1);
+        place();
+      };
+      if (im.complete && im.naturalWidth) go();
+      else im.addEventListener("load", go, { once: true });
+    }
+  };
+  const goto = (s: Version, n: number) => {
+    const known = cache[s + n];
+    if (known) return show(s, n, known);
+    pageNo.textContent = "page " + n + " …";
+    side = s;
+    shown[s] = n;
+    vscode.postMessage({ type: "page", version: s, n });
+  };
+  /** Go to change `k`: its page in the version shown (else the other one), its first mark in the middle. */
+  const goChange = (k: number, reveal: boolean) => {
+    if (!doc.changes.length) return;
+    current = (k + doc.changes.length) % doc.changes.length;
+    const c = doc.changes[current]!;
+    list.value = c.id;
+    const s: Version = c[side] ? side : c[side === "after" ? "before" : "after"] ? (side === "after" ? "before" : "after") : side;
+    const spot = c[s];
+    if (reveal) vscode.postMessage({ type: "reveal", id: c.id });
+    if (!spot) {
+      setNote(documentNote(c.id, side, null, false));
+      return;
+    }
+    centre = spot.marks[0] ?? spot.gaps?.[0] ?? spot.approx?.[0] ?? null;
+    goto(s, spot.page);
+    if (s !== side) setNote(documentNote(c.id, side === "after" ? "before" : "after", null, true));
+  };
+  window.addEventListener("message", (e: MessageEvent<PageMessage | { type: "goto"; id: string } | null>) => {
+    const m = e.data;
+    if (m?.type === "goto") {
+      const k = doc.changes.findIndex((c) => c.id === m.id);
+      if (k >= 0 && k !== current) goChange(k, false);
+      return;
+    }
+    if (m?.type !== "page") return;
+    if (m.error) {
+      pageNo.textContent = "page " + m.n + " couldn't be rendered";
+      return;
+    }
+    cache[m.version + m.n] = m;
+    if (m.version === side && m.n === shown[side]) show(m.version, m.n, m);
+  });
+  list.onchange = () =>
+    goChange(
+      Math.max(
+        0,
+        doc.changes.findIndex((c) => c.id === list.value),
+      ),
+      true,
+    );
+  const nav: Record<string, () => void> = {
+    "prev-change": () => goChange(current - 1, true),
+    "next-change": () => goChange(current + 1, true),
+    "open-change": () => {
+      const c = doc.changes[current];
+      if (c) vscode.postMessage({ type: "reveal", id: c.id });
+    },
+    "single-change": () => {
+      const c = doc.changes[current];
+      if (c) vscode.postMessage({ type: "single", id: c.id });
+    },
+  };
+  for (const [id, act] of Object.entries(nav)) {
+    const b = byId(id);
+    if (b) b.onclick = act;
+  }
+  const after = byId("show-after");
+  if (after) after.onclick = () => goto("after", shown.after);
+  const before = byId("show-before");
+  if (before) before.onclick = () => goto("before", shown.before);
+  prev.onclick = () => goto(side, shown[side] - 1);
+  next.onclick = () => goto(side, shown[side] + 1);
+  frame.addEventListener("keydown", (e) => {
+    const c = changeKey(e.key);
+    if (c) {
+      if (c === "open") nav["open-change"]!();
+      else goChange(current + (c === "next" ? 1 : -1), true);
+      e.preventDefault();
+      return;
+    }
+    const to = viewerKey(e.key, { side, shown, count: count(side), hasBefore: true });
+    if (!to) return;
+    goto(to.side, to.page);
+    e.preventDefault();
+  });
+  // A click (not a drag) on a mark: its change.
+  let down: { x: number; y: number } | null = null;
+  frame.addEventListener("pointerdown", (e) => {
+    down = { x: e.clientX, y: e.clientY };
+  });
+  frame.addEventListener("pointerup", (e) => {
+    if (!down || Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) > 4) return;
+    const hit = drawn.find(({ box }) => {
+      const r = box.getBoundingClientRect();
+      return e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2;
+    });
+    if (!hit) return;
+    const k = doc.changes.findIndex((c) => c.id === hit.id);
+    if (k < 0) return;
+    current = k;
+    list.value = hit.id;
+    vscode.postMessage({ type: "reveal", id: hit.id });
+    const pic = cache[side + shown[side]];
+    if (pic) show(side, shown[side], pic);
+  });
+  frame.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || e.metaKey || zoom > 1) return;
+      e.preventDefault();
+      frame.scrollTop += e.deltaY;
+      from(frame);
+      place();
+    },
+    { passive: false },
+  );
+  if (doc.changes.length) goChange(current, false);
+  else goto("after", 1);
+}
 
 function viewer(pages: Pages, frame: HTMLElement): void {
   const sheet = frame.querySelector(".sheet") as HTMLElement;

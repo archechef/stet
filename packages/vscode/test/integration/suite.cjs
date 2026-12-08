@@ -488,7 +488,8 @@ exports.run = async function run() {
           await vscode.commands.executeCommand("stet.edit", { path: fx.repo, id: wrapId });
           const editDoc = await until(
             "edit editor",
-            async () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "stet-edit" && d.uri.path.startsWith(`/${wrapId}/`)) || null,
+            async () =>
+              vscode.workspace.textDocuments.find((d) => d.uri.scheme === "stet-edit" && new URLSearchParams(d.uri.query).get("id") === wrapId) || null,
             10000,
           ).catch(() => null);
           const editLenses = editDoc
@@ -509,6 +510,14 @@ exports.run = async function run() {
               drafted.status === "pending" &&
               (drafted.draft || "").endsWith("Reworded by me."),
             JSON.stringify({ editLenses, status: drafted.status, draft: (drafted.draft || "").slice(-30) }),
+          );
+          // Its path is the file's own, for extensions that read it (Tinymist), and saving it wrote only the wording.
+          check(
+            "a change's editor has its file's path, and saving it leaves the file alone (interop review v0.24.0)",
+            !!editDoc &&
+              editDoc.uri.fsPath === vscode.Uri.file(join(fx.repo, drafted.file)).fsPath &&
+              !readFileSync(join(fx.repo, drafted.file), "utf8").includes("Reworded by me."),
+            editDoc ? editDoc.uri.toString() : "no editor",
           );
           // Edit & accept again while its tab has unsaved wording: the tab as it is (maintainer
           // review b5c54ee round 2, 2).

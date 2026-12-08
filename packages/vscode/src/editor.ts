@@ -138,7 +138,38 @@ export function inlineProblems(doc: vscode.TextDocument): { key: string; message
   return out;
 }
 
-const wraps = (uri: vscode.Uri) => vscode.workspace.getConfiguration("editor", uri).get<string>("wordWrap", "off") !== "off";
+/**
+ * Whether the editor of `uri` wraps lines: in its document's language, which may set it (Tinymist
+ * turns word wrap on for Typst). Read for the file alone, a Typst file wrapped by the language's
+ * setting got decorations, which word wrap ignores (interop review v0.24.0).
+ */
+const wraps = (uri: vscode.Uri) => {
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+  return vscode.workspace.getConfiguration("editor", doc ? { uri, languageId: doc.languageId } : uri).get<string>("wordWrap", "off") !== "off";
+};
+
+/** Where a setting's effective value comes from: the values `inspect` gives, at each scope. */
+export type SettingScopes = {
+  globalValue?: unknown;
+  workspaceValue?: unknown;
+  workspaceFolderValue?: unknown;
+  globalLanguageValue?: unknown;
+  workspaceLanguageValue?: unknown;
+  workspaceFolderLanguageValue?: unknown;
+};
+
+/**
+ * Where to fix a setting for one language so the fix takes effect: in the most specific scope that
+ * sets it at all (a folder's, the workspace's, else the user's), for that language. The fix went to
+ * the user's settings, and a workspace's `[typst]` value kept proposals hidden (interop review
+ * v0.24.0).
+ */
+export function fixScope(s: SettingScopes | undefined): { target: "workspaceFolder" | "workspace" | "global"; name: string } {
+  const set = (...v: unknown[]) => v.some((x) => x !== undefined);
+  if (set(s?.workspaceFolderLanguageValue, s?.workspaceFolderValue)) return { target: "workspaceFolder", name: "this folder's settings" };
+  if (set(s?.workspaceLanguageValue, s?.workspaceValue)) return { target: "workspace", name: "the workspace's settings" };
+  return { target: "global", name: "your user settings" };
+}
 
 /**
  * How new text is drawn (setting stet.newTextStyle). Decorations can be coloured (green) but are

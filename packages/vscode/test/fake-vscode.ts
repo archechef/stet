@@ -19,7 +19,7 @@ export const fake = {
   /** `workspace.textDocuments`. */
   documents: [] as unknown[],
   /** Webview panels created, with their HTML. */
-  webviews: [] as { title: string; webview: { html: string } }[],
+  webviews: [] as { title: string; webview: { html: string; receive?: (m: unknown) => void; posted: unknown[] } }[],
   reset() {
     this.webviews.length = 0;
     this.settings.clear();
@@ -83,15 +83,22 @@ export class Uri {
   private constructor(
     readonly scheme: string,
     readonly fsPath: string,
+    readonly query = "",
   ) {}
+  get path() {
+    return this.fsPath;
+  }
   static file(path: string) {
     return new Uri("file", path);
+  }
+  static from(c: { scheme: string; path?: string; query?: string }) {
+    return new Uri(c.scheme, c.path ?? "", c.query ?? "");
   }
   static joinPath(base: Uri, ...parts: string[]) {
     return new Uri(base.scheme, [base.fsPath, ...parts].join("/"));
   }
   toString() {
-    return `${this.scheme}://${this.fsPath}`;
+    return `${this.scheme}://${this.fsPath}${this.query ? `?${this.query}` : ""}`;
   }
 }
 
@@ -102,10 +109,13 @@ export const workspace = {
   get textDocuments() {
     return fake.documents;
   },
-  getConfiguration(section?: string) {
+  /** Settings as `fake.settings` has them: `editor.wordWrap`, and for a language `[typst].editor.wordWrap`. */
+  getConfiguration(section?: string, scope?: unknown) {
+    const lang = (scope as { languageId?: string } | undefined)?.languageId;
     return {
       get<T>(key: string, fallback?: T): T | undefined {
         const k = section ? `${section}.${key}` : key;
+        if (lang && fake.settings.has(`[${lang}].${k}`)) return fake.settings.get(`[${lang}].${k}`) as T;
         return fake.settings.has(k) ? (fake.settings.get(k) as T) : fallback;
       },
     };
@@ -146,8 +156,18 @@ export const window = {
         options: {},
         cspSource: "fake:",
         asWebviewUri: (u: Uri) => u,
-        onDidReceiveMessage: () => new Disposable(),
-        postMessage: async () => true,
+        /** What the page sent: the panel's handler, for a test to send messages as the page would. */
+        receive: undefined as ((m: unknown) => void) | undefined,
+        onDidReceiveMessage(fn: (m: unknown) => void) {
+          this.receive = fn;
+          return new Disposable();
+        },
+        /** What the extension posted to the page. */
+        posted: [] as unknown[],
+        async postMessage(m: unknown) {
+          this.posted.push(m);
+          return true;
+        },
       },
       onDidDispose: () => new Disposable(),
       dispose() {},

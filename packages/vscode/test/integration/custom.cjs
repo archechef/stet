@@ -181,6 +181,7 @@ exports.run = async function run() {
           // The rendering checks, named as skipped: the runner expects each of them.
           skip("Typst compiles the document and finds the change on page 2, before and after", "no preview image here");
           skip("the page view marks the changed words", "no preview image here");
+          skip("the whole document's preview has every change on its page, marked", "no preview image here");
           check("without its image, the preview says how to set it up", /stet preview setup/.test(html), html.slice(0, 600));
           return;
         }
@@ -210,6 +211,26 @@ exports.run = async function run() {
         );
         const marked = (result?.pages?.after?.marks ?? []).length;
         check("the page view marks the changed words", marked > 0, JSON.stringify(result?.pages && Object.keys(result.pages)));
+
+        // The whole document with every change, opened at this one: its change on page 2, marked.
+        await vscode.commands.executeCommand("stet.previewAll", fx.items[0]);
+        const { preview } = vscode.extensions.getExtension("archechef.stet-vscode").exports;
+        const pages = await until(
+          "the whole document's preview",
+          () => {
+            const m = /<script type="application\/json" id="stet-pages">(.*?)<\/script>/s.exec(preview.html || "");
+            const d = m && JSON.parse(m[1]);
+            return d && d.mode === "document" ? d : null;
+          },
+          90000,
+        ).catch(() => null);
+        const mine = pages?.changes?.find((c) => c.id === fx.items[0]);
+        check(
+          "the whole document's preview has every change on its page, marked",
+          !!mine && mine.after?.page === 2 && mine.after.marks.length > 0 && pages.start === fx.items[0] && pages.pages.after >= 2,
+          JSON.stringify(pages && { start: pages.start, pages: pages.pages, changes: pages.changes.map((c) => ({ id: c.id, after: c.after?.page })) }) ||
+            (preview.html || "").slice(0, 600),
+        );
       },
     ]);
   for (const [name, step] of steps) {

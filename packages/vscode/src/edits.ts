@@ -1,10 +1,9 @@
 /**
  * The editor for one change's wording (Edit & accept… on a longer change): a document of its own,
- * `stet-edit:/<change>/<file name>?p=<project>`, holding your wording if you have one, else the
+ * `stet-edit:<the file's path>?p=<project>&id=<change>`, holding your wording if you have one, else the
  * agent's. Saving (Ctrl+S) keeps it as your wording; the change stays pending. Above the text,
  * and in the editor's title bar: Accept (with this wording), Agent's wording, More….
  */
-import { basename } from "node:path";
 import { foldPath, type Item, isLiveItem } from "@stet/core";
 import * as vscode from "vscode";
 import { acceptAction, type ChangeAction, withIcon } from "./actions.js";
@@ -32,15 +31,24 @@ export class EditFiles implements vscode.FileSystemProvider, vscode.CodeLensProv
     );
   }
 
-  /** The editor document for a change's wording (its file's name, so it gets the file's language). */
+  /**
+   * The editor document for a change's wording. Its path is the file's own: it gets the file's
+   * language, and an extension that compiles the document in focus (Tinymist) is given a file that
+   * is there; it was given `/1.1/two.typ` (interop review v0.24.0). The change is in the query.
+   */
   static uriFor(p: Project, item: Item): vscode.Uri {
-    return vscode.Uri.from({ scheme: EDIT_SCHEME, path: `/${item.id}/${basename(item.file)}`, query: projectQuery(p.mainPath) });
+    return vscode.Uri.from({ scheme: EDIT_SCHEME, path: p.fileUri(item.file).path, query: `${projectQuery(p.mainPath)}&id=${encodeURIComponent(item.id)}` });
+  }
+
+  /** The change an edit document is for (in the query; in the path for tabs from older versions). */
+  static idOf(uri: vscode.Uri): string {
+    return new URLSearchParams(uri.query).get("id") ?? uri.path.split("/")[1] ?? "";
   }
 
   /** The project and change of an edit document. */
   target(uri: vscode.Uri): { project: Project; id: string; item: Item | undefined } {
     const project = this.host.project(foldPath(projectOfQuery(uri.query)));
-    const id = uri.path.split("/")[1] ?? "";
+    const id = EditFiles.idOf(uri);
     if (!project) throw vscode.FileSystemError.FileNotFound(uri);
     return { project, id, item: this.host.model(project).item(id) };
   }

@@ -65,6 +65,7 @@
       "diff of a decided change shows the accepted text in context",
       "a diff's left side is your text, read-only, without the proposals",
       "editing a change in its own editor: buttons above, Ctrl+S keeps your wording, still pending",
+      "a change's editor has its file's path, and saving it leaves the file alone (interop review v0.24.0)",
       "Edit & accept again keeps the unsaved wording in its tab",
       "Agent's wording drops yours",
       "going to a change reuses the tab of its file",
@@ -159,6 +160,7 @@
       "diff of a decided change shows the accepted text in context",
       "a diff's left side is your text, read-only, without the proposals",
       "editing a change in its own editor: buttons above, Ctrl+S keeps your wording, still pending",
+      "a change's editor has its file's path, and saving it leaves the file alone (interop review v0.24.0)",
       "Edit & accept again keeps the unsaved wording in its tab",
       "Agent's wording drops yours",
       "going to a change reuses the tab of its file",
@@ -241,7 +243,8 @@
       "the project's language is typst",
       "the change to ch/two.typ has its Accept lens",
       "Typst compiles the document and finds the change on page 2, before and after",
-      "the page view marks the changed words"
+      "the page view marks the changed words",
+      "the whole document's preview has every change on its page, marked"
     ]
   }
 }

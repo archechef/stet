@@ -52,3 +52,28 @@ export function markNote(side: "after" | "before", s: { marks: unknown[]; gaps?:
     return "Stet couldn't tell the change's words on the page (maths and macros can print differently from their source). The dashed band shows the lines its source is on.";
   return "Stet couldn't find the change on this page, so nothing is marked. Look for it near the top of the page or on the next one.";
 }
+
+/**
+ * What a key does in the whole document's view, besides turning pages: N and P go to the next and
+ * previous change, Enter shows the current one in the editor. Null for other keys.
+ */
+export function changeKey(key: string): "next" | "previous" | "open" | null {
+  if (key === "n" || key === "N") return "next";
+  if (key === "p" || key === "P") return "previous";
+  if (key === "Enter") return "open";
+  return null;
+}
+
+/** The note over a page of the whole document when the change gone to isn't on it, or marks nothing. */
+export function documentNote(
+  id: string,
+  side: "after" | "before",
+  spot: { marks: unknown[]; gaps?: unknown[]; approx?: unknown[] } | null,
+  other: boolean,
+): string {
+  if (!spot)
+    return other
+      ? `${id} isn't on a page ${side === "after" ? "with" : "without"} the changes; ${side === "after" ? "it removes text, shown before" : "it adds text, shown after"}.`
+      : `${id} has no place of its own on the pages (for example the preamble, a macro, or bibliography data), or Stet couldn't find it.`;
+  return markNote(side, spot, true).replace(/^Nothing to mark on this page: the change/, `Nothing of ${id} to mark here: it`);
+}

@@ -56,15 +56,26 @@ export class ReviewFiles implements vscode.FileSystemProvider, vscode.CodeLensPr
     );
   }
 
-  /** The review document's URI for a file of a project; `ids`: only these changes (else all pending ones). */
+  /**
+   * The review document's URI for a file of a project; `ids`: only these changes (else all pending
+   * ones). Its path is the file's own: an extension that compiles the document in focus (Tinymist)
+   * reads the path, and got `/ch/two.typ`, a file that isn't there (interop review v0.24.0). Which
+   * file it is, is in the query (`f`).
+   */
   static uriFor(p: Project, file: string, ids?: string[]): vscode.Uri {
-    return vscode.Uri.from({ scheme: REVIEW_SCHEME, path: `/${file}`, query: `${projectQuery(p.mainPath)}${ids ? `&ids=${ids.join(",")}` : ""}` });
+    const query = `${projectQuery(p.mainPath)}&f=${encodeURIComponent(file)}${ids ? `&ids=${ids.join(",")}` : ""}`;
+    return vscode.Uri.from({ scheme: REVIEW_SCHEME, path: p.fileUri(file).path, query });
+  }
+
+  /** The project file a review document is of (in the query; in the path for tabs from older versions). */
+  static fileOf(uri: vscode.Uri): string {
+    return new URLSearchParams(uri.query).get("f") ?? uri.path.replace(/^\//, "");
   }
 
   private target(uri: vscode.Uri): { project: Project; file: string; ids?: string[] } {
     const q = new URLSearchParams(uri.query);
     const project = this.host.project(foldPath(projectOfQuery(uri.query)));
-    const file = uri.path.replace(/^\//, "");
+    const file = ReviewFiles.fileOf(uri);
     if (!project) throw vscode.FileSystemError.FileNotFound(uri);
     const ids = q.get("ids");
     return { project, file, ...(ids ? { ids: ids.split(",") } : {}) };

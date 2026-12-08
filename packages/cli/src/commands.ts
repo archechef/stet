@@ -877,16 +877,20 @@ export const COMMANDS: Command[] = [
     name: "preview",
     section: "review",
     usage: [
-      "stet preview <12.3> [--page <n> [--before]]",
+      "stet preview <12.3> [--page <n> [--before]] [--retry]",
       "                                      PDF preview: images of the page region before and after the change",
-      "                                      (--page: a whole page, with the change or --before it)",
+      "                                      (--page: a whole page, with the change or --before it;",
+      "                                      --retry: build again what failed, after installing what was missing)",
+      "stet preview all [--page <n> [--before]] [--retry]",
+      "                                      the whole document with every change to be decided: where each one is",
+      "                                      (--page: a whole page of it, with the changes or --before them)",
       "stet preview status|setup [--extras]  what previews can use here | build their container image (downloads;",
       "                                      --extras: add the typesetter's extras to it; LaTeX: TeX's extra fonts, about 2 GB)",
     ],
-    options: ["page", "before", "extras"],
+    options: ["page", "before", "extras", "retry"],
     project: true,
     async run({ args, opt, stet, out, printError }) {
-      const what = need(args[0], "item id, `status` or `setup`");
+      const what = need(args[0], "item id, `all`, `status` or `setup`");
       if (what === "status") {
         const s = await stet.previewStatus(true);
         return out(() => [`${s.status === "ready" ? green("ready") : yellow(s.status)}: ${s.message}`, ...(s.fix ? [`  ${s.fix}`] : [])].join("\n"), s);
@@ -910,7 +914,29 @@ export const COMMANDS: Command[] = [
         if (!r.ok) throw new StetError(`Building the preview image failed:\n${r.log.split("\n").slice(-15).join("\n")}`);
         return out(() => `${green("Done.")} ${r.status.message}${r.status.fix ? `\n  ${r.status.fix}` : ""}`, r.status);
       }
-      const r = await stet.preview(what, { pages: opt.page !== undefined });
+      if (what === "all") {
+        const d = await stet.previewDocument(opt.retry ? { retry: true } : {});
+        if (opt.page !== undefined) {
+          if (d.status !== "ready") throw new StetError(`No pages: ${d.message}`);
+          const n = Number(opt.page);
+          const pg = await stet.previewPage(d.base, d.key, opt.before ? "before" : "after", n);
+          if (!pg) throw new StetError(`Page ${opt.page} doesn't exist in the version ${opt.before ? "without" : "with"} the changes.`);
+          return out(() => `All changes ${opt.before ? "before" : "after"}, page ${n}: ${pg.file}`, pg);
+        }
+        return out(() => {
+          if (d.status !== "ready")
+            return d.status === "failed" ? `${red(d.message)}\n${d.log}` : `${yellow(d.message)}${"fix" in d && d.fix ? `\n  ${d.fix}` : ""}`;
+          const at = (s: { page: number } | null) => (s ? `page ${s.page}` : dim("not on a page"));
+          return [
+            `${bold(d.root)}: ${d.pages.after} pages with the changes, ${d.pages.before} without`,
+            ...(d.warning ? [yellow(d.warning.message)] : []),
+            ...d.changes.map((c) => `  ${c.id.padEnd(8)} ${at(c.after)}  ${dim(`(before: ${c.before ? `page ${c.before.page}` : "—"})`)}  ${dim(c.file)}`),
+            ...(d.left?.length ? [dim("Not in it:"), ...d.left.map((l) => dim(`  ${l.id.padEnd(8)} ${l.reason}`))] : []),
+            dim("A page: stet preview all --page <n> [--before]"),
+          ].join("\n");
+        }, d);
+      }
+      const r = await stet.preview(what, { pages: opt.page !== undefined, ...(opt.retry ? { retry: true } : {}) });
       // A whole page of the preview (the page viewer's): --page <n>, of the version --before or after.
       if (opt.page !== undefined) {
         if (r.status !== "ready" || !r.pages) throw new StetError(`No page view for ${what.toUpperCase()}: ${"message" in r ? r.message : "it has no pages"}`);

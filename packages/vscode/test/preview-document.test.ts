@@ -36,3 +36,19 @@ describe("a preview without its document", () => {
     expect(h).toContain('id="setup"');
   });
 });
+
+describe("Try again (interop review v0.24.0)", () => {
+  it("is offered where a preview failed or reported errors, not where it built cleanly", () => {
+    const failed = page({ status: "failed", cause: "base", message: "Your document doesn't compile without this change either.", log: "package not found" });
+    expect(failed).toContain('<button id="retry"');
+    const clean = page({ status: "ready", before: null, after: { file: "/p/.git/stet/previews/x/after.png", page: 1 } } as PreviewResult);
+    expect(clean).not.toContain('id="retry"');
+    const warned = page({
+      status: "ready",
+      before: null,
+      after: { file: "/p/.git/stet/previews/x/after.png", page: 1 },
+      warning: { message: "The document has errors with this change.", log: "! Undefined control sequence.", count: 1 },
+    } as PreviewResult);
+    expect(warned).toContain('<button id="retry"');
+  });
+});

@@ -17,9 +17,19 @@ import {
   previewExtrasContainerfile,
   rootAdvice,
 } from "../src/lang/latex-preview.js";
-import { applyChanges, changeSpans, cropRegion, insideDir, MARKS_VERSION, PreviewBuilder, type PreviewRequest, readJson } from "../src/preview/builder.js";
+import {
+  applyChanges,
+  changeSpans,
+  cropRegion,
+  type DocumentPreviewResult,
+  insideDir,
+  MARKS_VERSION,
+  PreviewBuilder,
+  type PreviewRequest,
+  readJson,
+} from "../src/preview/builder.js";
 import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
-import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, wordDiff } from "../src/preview/words.js";
+import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, sameFormulaOrder, wordDiff } from "../src/preview/words.js";
 import { sha256 } from "../src/text.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
@@ -430,6 +440,39 @@ describe("preview: marking the changed words", () => {
     expect(moved.removed.map((x) => x.text)).toEqual(["in", "R", "Let"]);
   });
 
+  it("marks operands swapped in a formula, as one word or in pieces (interop review v0.24.0)", () => {
+    // `$x-y$` → `$y-x$`: the same symbols, so they compared equal and nothing was marked.
+    const whole = wordDiff([w("so", 0, 0), w("x−y", 20, 0), w("holds", 60, 0)], [w("so", 0, 0), w("y−x", 20, 0), w("holds", 60, 0)]);
+    expect(whole.inserted.map((x) => x.text)).toEqual(["y−x"]);
+    expect(whole.removed.map((x) => x.text)).toEqual(["x−y"]);
+    const pieces = wordDiff(
+      [w("so", 0, 0), w("x", 20, 0), w("−", 30, 0), w("y", 40, 0), w("holds", 60, 0)],
+      [w("so", 0, 0), w("y", 20, 0), w("−", 30, 0), w("x", 40, 0), w("holds", 60, 0)],
+    );
+    expect(pieces.inserted.map((x) => x.text)).toEqual(["y", "−", "x"]);
+    expect(pieces.removed.map((x) => x.text)).toEqual(["x", "−", "y"]);
+    // `a = b` → `b = a`, and a swap with the prose around it changed too.
+    expect(wordDiff([w("a=b", 0, 0)], [w("b=a", 0, 0)]).inserted).toHaveLength(1);
+    const reworded = wordDiff([w("so", 0, 0), w("x−y", 20, 0), w("holds", 60, 0)], [w("thus", 0, 0), w("y−x", 20, 0), w("holds", 60, 0)]);
+    expect(reworded.inserted.map((x) => x.text)).toEqual(["thus", "y−x"]);
+  });
+
+  it("doesn't mark scripts only read in another order (interop review v0.24.0)", () => {
+    // `x_i^2` read "x 2 i" in one version and "x i 2" in the other; `Σ_(i=1)^n` with its limits swapped.
+    const scripts = wordDiff(
+      [w("so", 0, 0), w("x", 20, 0), w("2", 26, -4), w("i", 26, 4), w("holds", 60, 0)],
+      [w("so", 0, 0), w("x", 20, 0), w("i", 26, 4), w("2", 26, -4), w("holds", 60, 0)],
+    );
+    expect([scripts.inserted, scripts.removed]).toEqual([[], []]);
+    const sum = wordDiff(
+      [w("so", 0, 0), w("∑", 20, 0), w("n", 22, -8), w("i=1", 22, 8), w("holds", 60, 0)],
+      [w("so", 0, 0), w("∑", 20, 0), w("i=1", 22, 8), w("n", 22, -8), w("holds", 60, 0)],
+    );
+    expect([sum.inserted, sum.removed]).toEqual([[], []]);
+    expect(sameFormulaOrder(["x", "2", "i"], ["x", "i", "2"])).toBe(true);
+    expect(sameFormulaOrder(["x", "−", "y"], ["y", "−", "x"])).toBe(false);
+  });
+
   describe("only where the changes are", () => {
     // "By (2) the bound holds. We add a NEW sentence here. See (3)." with (2)→(3) renumbered far off.
     const words = ["By", "(3)", "the", "bound", "holds.", "We", "add", "a", "NEW", "sentence", "here.", "See", "(4)."].map((t, i) => w(t, i * 40, 0));
@@ -777,6 +820,58 @@ describe("what a preview builds with: the changes accepted with it, in any file 
     expect(String(bad)).toMatch(/Not a blob id/);
   });
 
+  it("builds a failed preview again on a retry, not before, and only what failed (interop review v0.24.0)", async () => {
+    const DOC = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n";
+    const { stet, repo } = await setup({ "main.tex": DOC });
+    const base = git(repo, "rev-parse", "HEAD");
+    // What is installed: the base needs `pkg`, the changed document `more`.
+    const installed = new Set<string>();
+    const built: string[] = [];
+    const { readFile, mkdir, writeFile } = await import("node:fs/promises");
+    const ts = {
+      ...LATEX.typesetter!,
+      compile: async (_run: unknown, work: string) => {
+        const which = (await readFile(join(work, "main.tex"), "utf8")).includes("Words.") ? "doc" : "base";
+        built.push(which);
+        const needs = which === "base" ? "pkg" : "more";
+        if (!installed.has(needs)) return { pdf: null, log: `! LaTeX Error: File \`${needs}.sty' not found.\n` };
+        await mkdir(join(work, "out"), { recursive: true });
+        await writeFile(join(work, "out", "x.pdf"), "%PDF-1.4\n");
+        return { pdf: join(work, "out", "x.pdf"), log: "" };
+      },
+    };
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
+    // A new builder each time: as a new window, or the next CLI run, would make.
+    const builder = () => new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, { ...LATEX, typesetter: ts }, "ab");
+    const req = {
+      base,
+      key: "1.1-a",
+      target: 0,
+      changes: [{ file: "main.tex", baseText: DOC, eol: "lf" as const, range: { start: 41, end: 46 }, newText: "Words." }],
+    };
+    // A retry after everything built so far (the service allows a second for file times).
+    const later = () => Date.now() + 1000;
+    const first = await builder().preview(req);
+    expect(first).toMatchObject({ status: "failed", cause: "base" });
+    expect(built).toEqual(["base"]);
+    // Installed since: opened again, the failure is kept; tried again, the base is built again.
+    installed.add("pkg");
+    expect(await builder().preview(req)).toMatchObject({ status: "failed", cause: "base" });
+    expect(built).toEqual(["base"]);
+    const second = await builder().preview(req, { retry: later() });
+    expect(second).toMatchObject({ status: "failed", cause: "change" });
+    expect(built).toEqual(["base", "base", "doc"]);
+    // The base built now is kept on the next retry; the changed document that failed is built again.
+    installed.add("more");
+    await builder().preview(req, { retry: later() });
+    expect(built).toEqual(["base", "base", "doc", "doc"]);
+    // Nothing failed any more: a retry builds nothing.
+    const after = await builder().preview(req);
+    expect(after.status === "failed").toBe(false);
+    await builder().preview(req, { retry: later() });
+    expect(built).toEqual(["base", "base", "doc", "doc"]);
+  });
+
   it("takes along a bibliography entry a citation needs", async () => {
     const bib = "@article{old,\n  title = {Old},\n  year = {2020},\n}\n";
     const { stet } = await setup({ "main.tex": PAPER.replace("holds.", "holds~\\cite{old}."), "refs.bib": bib });
@@ -1002,5 +1097,78 @@ describe("preview: the wording it shows (release readiness 0d3e305)", () => {
     expect(wording(asked[0]!)).toBe(item!.newText);
     expect(wording(asked.at(-1)!)).toBe("effective in daily use");
     expect(asked.at(-1)!.key).not.toBe(asked[0]!.key);
+  });
+});
+
+describe("the whole document with every change (stet preview all)", () => {
+  const capture = async (run: () => Promise<unknown>) => {
+    const seen: (PreviewRequest & { ids: string[] })[] = [];
+    const spy = vi.spyOn(PreviewBuilder.prototype, "documentPreview").mockImplementation(async (req) => {
+      seen.push(req);
+      return {
+        status: "ready",
+        base: req.base,
+        key: `${req.key}-0123456789ab`,
+        root: "main.tex",
+        typesetter: "LaTeX",
+        pages: { after: 1, before: 1 },
+        changes: req.ids.map((id, k) => ({ id, file: req.changes[k]!.file, after: { page: 1, marks: [] }, before: null })),
+      };
+    });
+    try {
+      return { result: await run(), seen };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it("applies every change to decide against the base most share, with saved wording; lists the rest", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER, "refs.bib": "@misc{a, title = {A}}\n" });
+    // b proposed against the version before the reviewer's own commit; a and c against the one after it.
+    const { worktree: wb } = await stet.newAgent("b");
+    edit(wb, "main.tex", "the approach works", "the method works");
+    const rb = await stet.submit("b", { title: "b" });
+    edit(repo, "main.tex", "It scales", "It also scales");
+    git(repo, "commit", "-qam", "mine");
+    const { worktree: wa } = await stet.newAgent("a");
+    const { worktree: wc } = await stet.newAgent("c");
+    edit(wa, "main.tex", "reviewing changes", "reviewing proposed changes");
+    edit(wa, "main.tex", "$a+b=c$ holds", "$a+b=c$ remains");
+    edit(wa, "refs.bib", "{A}", "{An entry}");
+    const ra = await stet.submit("a", { title: "a" });
+    // The same word as a's second change: they can't both be applied.
+    edit(wc, "main.tex", "$a+b=c$ holds", "$a+b=c$ is true");
+    const rc = await stet.submit("c", { title: "c" });
+    const [a1, a2] = ra.items.filter((i) => i.file === "main.tex").sort((x, y) => x.range.start - y.range.start);
+    const bib = ra.items.find((i) => i.file === "refs.bib")!;
+    await stet.setDraft(a2!.id, "remains true");
+    const { result, seen } = await capture(() => stet.previewDocument());
+    const req = seen[0]!;
+    expect(req.base).toBe(a1!.baseCommit);
+    // a's changes and its bibliography edit (a source of the build, not shown); c's overlaps a1.
+    expect(req.ids).toEqual([a1!.id, a2!.id, bib.id]);
+    expect(req.changes[1]!.newText).toBe("remains true");
+    const r = result as Extract<DocumentPreviewResult, { status: "ready" }>;
+    expect(r.changes.map((c) => c.id)).toEqual([a1!.id, a2!.id]);
+    expect(r.left).toEqual([
+      { id: rb.items[0]!.id, reason: expect.stringMatching(/another version/) },
+      { id: rc.items[0]!.id, reason: `overlaps ${a2!.id}, which is in the preview` },
+    ]);
+    // At b's change: b's base, and the others left out.
+    const at = await capture(() => stet.previewDocument({ around: rb.items[0]!.id }));
+    expect(at.seen[0]!.base).toBe(rb.items[0]!.baseCommit);
+    expect(at.seen[0]!.ids).toEqual([rb.items[0]!.id]);
+    // The same changes and wording: the same key, so the same build.
+    const again = await capture(() => stet.previewDocument());
+    expect(again.seen[0]!.key).toBe(req.key);
+    await stet.setDraft(a2!.id, "stays");
+    const changed = await capture(() => stet.previewDocument());
+    expect(changed.seen[0]!.key).not.toBe(req.key);
+  });
+
+  it("says so when there is nothing to preview", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    expect(await stet.previewDocument()).toMatchObject({ status: "no-spot" });
+    await expect(stet.previewDocument({ around: "9.9" })).rejects.toThrow(/No change 9\.9/);
   });
 });
