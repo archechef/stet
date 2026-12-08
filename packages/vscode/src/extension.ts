@@ -27,7 +27,7 @@ import { ReviewCommands } from "./commands/review.js";
 import { ViewOptions } from "./commands/view.js";
 import { Threads } from "./comments.js";
 import type { El } from "./common.js";
-import { DiffContent, EditorIntegration, fixScope, type Host, inlineProblems, Locator } from "./editor.js";
+import { DiffContent, EditorIntegration, fixScope, type Host, inlineNoticeLeft, inlineProblems, Locator, leaveInlineNotice } from "./editor.js";
 import { EDIT_SCHEME, EditFiles } from "./edits.js";
 import { clearOutput, errorText, output, warn } from "./log.js";
 import {
@@ -301,8 +301,8 @@ export class StetExtension implements Host, vscode.Disposable {
     const problems = inlineProblems(doc);
     if (!problems.length || !(await this.locator.locate(doc)).some((l) => l.item.newText.trim())) return;
     for (const p of problems) {
-      const memo = `stet.inlineNotice:${p.key}:${doc.languageId}`;
-      if (this.ctx.globalState.get<boolean>(memo) || this.inlineAsked.has(memo)) continue;
+      const memo = `${p.key}:${doc.languageId}`;
+      if (inlineNoticeLeft(this.ctx.globalState, p.key, doc.languageId) || this.inlineAsked.has(memo)) continue;
       this.inlineAsked.add(memo);
       // Where the value in effect comes from: a fix in the user's settings is no fix if the workspace sets it.
       const cfg = () => vscode.workspace.getConfiguration("editor", { uri: doc.uri, languageId: doc.languageId });
@@ -310,7 +310,7 @@ export class StetExtension implements Host, vscode.Disposable {
       const fix = `Fix for ${doc.languageId} files`;
       const leave = "Leave it";
       const pick = await vscode.window.showInformationMessage(`Stet: ${p.message} The fix sets it to “${p.value}” in ${scope.name}.`, fix, leave);
-      if (pick === leave) await this.ctx.globalState.update(memo, true);
+      if (pick === leave) await leaveInlineNotice(this.ctx.globalState, p.key, doc.languageId);
       if (pick !== fix) continue;
       const target = {
         global: vscode.ConfigurationTarget.Global,

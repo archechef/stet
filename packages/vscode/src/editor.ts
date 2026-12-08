@@ -138,6 +138,27 @@ export function inlineProblems(doc: vscode.TextDocument): { key: string; message
   return out;
 }
 
+/** What Stet keeps of a notice about hidden proposals: anything with `get` and `update`, as `ExtensionContext.globalState`. */
+export type NoticeMemory = { get<T>(key: string): T | undefined; update(key: string, value: unknown): Thenable<void> | Promise<void> };
+
+/**
+ * The key of "Leave it" on `key`'s notice for `languageId` files, set only when the user picks it.
+ * Versions up to 0.24.0 stored `stet.inlineNotice:…` as soon as the notice appeared, before any
+ * answer; read as "Leave it", it kept Tinymist's `inlayHints.enabled: off` hiding proposals in Typst
+ * files with no notice at all. That key is no longer read.
+ */
+const inlineNoticeKey = (key: string, languageId: string) => `stet.inlineNoticeLeft:${key}:${languageId}`;
+
+/** Whether the user chose "Leave it" on the notice of `key` for `languageId` files: then Stet doesn't ask again. */
+export function inlineNoticeLeft(memory: NoticeMemory, key: string, languageId: string): boolean {
+  return !!memory.get<boolean>(inlineNoticeKey(key, languageId));
+}
+
+/** Remember "Leave it" on that notice. */
+export function leaveInlineNotice(memory: NoticeMemory, key: string, languageId: string): Thenable<void> | Promise<void> {
+  return memory.update(inlineNoticeKey(key, languageId), true);
+}
+
 /**
  * Whether the editor of `uri` wraps lines: in its document's language, which may set it (Tinymist
  * turns word wrap on for Typst). Read for the file alone, a Typst file wrapped by the language's

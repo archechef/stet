@@ -1,7 +1,7 @@
 /** When inline proposals are hidden by VS Code's settings, and where Stet fixes that (interop review v0.24.0). */
 import { beforeEach, describe, expect, it } from "vitest";
 import * as vscode from "vscode";
-import { fixScope, usesHints } from "../src/editor.js";
+import { fixScope, inlineNoticeLeft, leaveInlineNotice, usesHints } from "../src/editor.js";
 import { fake } from "./fake-vscode.js";
 
 beforeEach(() => fake.reset());
@@ -30,5 +30,30 @@ describe("word wrap set for the document's language", () => {
     const tex = vscode.Uri.file("/p/main.tex");
     fake.documents.push({ uri: tex, languageId: "latex", getText: () => "" });
     expect(usesHints(tex)).toBe(false);
+  });
+});
+
+describe("the notice about hidden proposals, once answered", () => {
+  const memory = (stored: Record<string, unknown>) => {
+    const m = new Map(Object.entries(stored));
+    return {
+      get: <T>(k: string) => m.get(k) as T | undefined,
+      update: async (k: string, v: unknown) => void m.set(k, v),
+    };
+  };
+
+  it("asks again where an older version only noted that it had asked (0.25.0 kept proposals hidden in Typst)", () => {
+    // Up to 0.24.0 this was stored as the notice appeared, before any answer: it is no "Leave it".
+    const old = memory({ "stet.inlineNotice:enabled:typst": true, "stet.inlineNotice:maximumLength:markdown": true });
+    expect(inlineNoticeLeft(old, "enabled", "typst")).toBe(false);
+    expect(inlineNoticeLeft(old, "maximumLength", "markdown")).toBe(false);
+  });
+
+  it("doesn't ask again after Leave it, for that language and setting only", async () => {
+    const m = memory({});
+    await leaveInlineNotice(m, "enabled", "typst");
+    expect(inlineNoticeLeft(m, "enabled", "typst")).toBe(true);
+    expect(inlineNoticeLeft(m, "enabled", "latex")).toBe(false);
+    expect(inlineNoticeLeft(m, "maximumLength", "typst")).toBe(false);
   });
 });
