@@ -228,9 +228,21 @@ exports.run = async function run() {
         const mine = pages?.changes?.find((c) => c.id === fx.items[0]);
         check(
           "the whole document's preview has every change on its page, marked",
-          !!mine && mine.after?.page === 2 && mine.after.marks.length > 0 && pages.start === fx.items[0] && pages.pages.after >= 2,
-          JSON.stringify(pages && { start: pages.start, pages: pages.pages, changes: pages.changes.map((c) => ({ id: c.id, after: c.after?.page })) }) ||
-            (preview.html || "").slice(0, 600),
+          !!mine &&
+            mine.after?.page === 2 &&
+            mine.after.marks.length > 0 &&
+            pages.start === fx.items[0] &&
+            pages.pages.after >= 2 &&
+            // The same places in both versions, for After and Before at the same spot.
+            pages.sync.length > 0,
+          JSON.stringify(
+            pages && {
+              start: pages.start,
+              pages: pages.pages,
+              sync: pages.sync.length,
+              changes: pages.changes.map((c) => ({ id: c.id, after: c.after?.page })),
+            },
+          ) || (preview.html || "").slice(0, 600),
         );
       },
     ]);

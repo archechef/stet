@@ -44,3 +44,16 @@ body.vscode-high-contrast .rendered mark.change, body.vscode-high-contrast-light
 /* The whole document: the change gone to stands out from the others on its page. */
 .mark.current { outline-width: 3px; box-shadow: 0 0 0 2px var(--vscode-focusBorder, rgba(0, 120, 215, .8)); }
 .page.doc { cursor: grab; }
+/* The whole document's bar: the changes on one row, the page (version, page, zoom) on the next. */
+.bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--vscode-panel-border); margin-bottom: 4px; }
+.bar .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.bar .group { display: inline-flex; align-items: center; gap: 3px; }
+.bar .group.grow { flex: 1 1 22em; min-width: 0; }
+.bar .group label { margin-right: 3px; }
+.bar select { flex: 1 1 auto; min-width: 8em; max-width: 48em; padding: 2px 4px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); }
+.bar input { width: 3.5em; padding: 2px 4px; text-align: right; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+.bar input:focus, .bar select:focus { outline: 1px solid var(--vscode-focusBorder); }
+.bar .seg button { min-width: 4em; }
+.bar .help { margin-left: auto; border-radius: 50%; min-width: 1.8em; }
+.bar .keys { margin: 2px 0 0; font-size: .9em; }
+.page.tall.doc { min-height: 240px; }

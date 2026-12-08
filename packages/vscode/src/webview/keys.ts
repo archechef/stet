@@ -14,8 +14,9 @@ export function frameKey(key: string): { move: [number, number]; zoom?: undefine
 }
 
 /**
- * What a key does in the page viewer: Page Down and Page Up turn the shown version's pages, A and
- * B show the page after and before the change. Null when the key does nothing there.
+ * What a key does in the page viewer: Page Down and Page Up turn the shown version's pages, Home
+ * and End go to its first and last page, A and B show the page after and before the change. Null
+ * when the key does nothing there.
  */
 export function viewerKey(
   key: string,
@@ -23,6 +24,8 @@ export function viewerKey(
 ): { side: "after" | "before"; page: number } | null {
   if (key === "PageDown" && s.shown[s.side] < s.count) return { side: s.side, page: s.shown[s.side] + 1 };
   if (key === "PageUp" && s.shown[s.side] > 1) return { side: s.side, page: s.shown[s.side] - 1 };
+  if (key === "Home" && s.shown[s.side] > 1) return { side: s.side, page: 1 };
+  if (key === "End" && s.shown[s.side] < s.count) return { side: s.side, page: s.count };
   if (key === "a" || key === "A") return { side: "after", page: s.shown.after };
   if ((key === "b" || key === "B") && s.hasBefore) return { side: "before", page: s.shown.before };
   return null;
@@ -76,4 +79,38 @@ export function documentNote(
       ? `${id} isn't on a page ${side === "after" ? "with" : "without"} the changes; ${side === "after" ? "it removes text, shown before" : "it adds text, shown after"}.`
       : `${id} has no place of its own on the pages (for example the preamble, a macro, or bibliography data), or Stet couldn't find it.`;
   return markNote(side, spot, true).replace(/^Nothing to mark on this page: the change/, `Nothing of ${id} to mark here: it`);
+}
+
+/**
+ * The same place in the other version of the whole document: from `page` and `y` (PDF points from
+ * the page's top) of version `from`, by the pair of `sync` nearest to it on that page, moved by the
+ * distance from it; on a page with no pair (all new, or all removed), the last pair before it, or
+ * else the first after. Null without pairs, where the view keeps the page number. Before and after
+ * weren't linked at all: Before stayed on the page last shown there, often the title page (feedback
+ * on the whole document's preview).
+ */
+export function syncedSpot(
+  sync: readonly (readonly [number, number, number, number])[],
+  from: "after" | "before",
+  page: number,
+  y: number,
+): { page: number; y: number } | null {
+  const [p, q, op, oq] = from === "after" ? [0, 1, 2, 3] : [2, 3, 0, 1];
+  let best: readonly [number, number, number, number] | null = null;
+  let score = Number.POSITIVE_INFINITY;
+  for (const s of sync) {
+    const d = s[p]! === page ? Math.abs(s[q]! - y) : s[p]! < page ? 1e6 * (page - s[p]!) - s[q]! : 2e6 * (s[p]! - page) + s[q]!;
+    if (d < score) {
+      score = d;
+      best = s;
+    }
+  }
+  if (!best) return null;
+  return { page: best[op]!, y: Math.max(0, best[oq]! + (best[p] === page ? y - best[q]! : 0)) };
+}
+
+/** The page number typed in the whole document's page box, as a page of `count`: null if it isn't a number. */
+export function pageTyped(text: string, count: number): number | null {
+  const n = Number.parseInt(text.trim(), 10);
+  return Number.isFinite(n) ? Math.min(Math.max(1, n), Math.max(1, count)) : null;
 }

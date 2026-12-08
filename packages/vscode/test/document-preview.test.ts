@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { PreviewPanel } from "../src/preview.js";
 import { documentPage } from "../src/previewPage.js";
 import type { Project } from "../src/project.js";
-import { changeKey, documentNote } from "../src/webview/keys.js";
+import { changeKey, documentNote, pageTyped, syncedSpot, viewerKey } from "../src/webview/keys.js";
 import { fake } from "./fake-vscode.js";
 
 beforeEach(() => fake.reset());
@@ -18,6 +18,7 @@ const READY: DocumentPreviewResult = {
   root: "main.typ",
   typesetter: "Typst",
   pages: { after: 3, before: 3 },
+  sync: [[2, 100, 1, 700]],
   changes: [
     { id: "1.1", file: "main.typ", after: spot(1), before: spot(1) },
     { id: "1.2", file: "main.typ", after: spot(3), before: null },
@@ -46,10 +47,28 @@ describe("the whole document's page", () => {
     expect(h).toContain(">1.4 · not on a page · change 1.4</option>");
     expect(h).toContain("1 change isn't in this preview");
     expect(h).toContain("2.1: proposed against another version of the project");
-    for (const id of ["prev-change", "next-change", "open-change", "single-change", "show-after", "show-before", "prev", "next", "in", "out", "fit"])
+    for (const id of [
+      "prev-change",
+      "next-change",
+      "open-change",
+      "single-change",
+      "show-after",
+      "show-before",
+      "prev",
+      "next",
+      "in",
+      "out",
+      "fit",
+      "pagein",
+      "keys-help",
+    ])
       expect(h).toContain(`id="${id}"`);
+    // The changes on one row, the page on the next; the keys behind "?", not in the bar.
+    expect(h.indexOf('id="next-change"')).toBeLessThan(h.indexOf('<div class="row"', h.indexOf('id="single-change"')));
+    expect(h.indexOf('id="show-after"')).toBeGreaterThan(h.indexOf('id="single-change"'));
+    expect(h).toMatch(/<p id="keys"[^>]*hidden>.*Home\/End: first and last page/);
     const d = data(h);
-    expect(d).toMatchObject({ mode: "document", pages: { after: 3, before: 3 }, start: "1.2" });
+    expect(d).toMatchObject({ mode: "document", pages: { after: 3, before: 3 }, start: "1.2", sync: [[2, 100, 1, 700]] });
     expect(d.changes.map((c: { id: string }) => c.id)).toEqual(["1.1", "1.2", "1.4"]);
     // Asked for a change it doesn't have: the first on a page.
     expect(data(page(READY, "9.9")).start).toBe("1.1");
@@ -65,6 +84,45 @@ describe("the whole document's page", () => {
     expect(failed).toContain("error: y");
     expect(page(undefined)).toContain("Compiling the document with all the changes");
     expect(page({ status: "unavailable", message: "PDF previews aren't set up.", fix: "Run stet preview setup." })).toContain('id="setup"');
+  });
+});
+
+describe("going between pages and versions of the whole document (feedback on the preview of all changes)", () => {
+  // After: page 1 is the title page; a change added half a page, so page 2's text was further up, partly on page 1.
+  const sync: [number, number, number, number][] = [
+    [1, 100, 1, 100],
+    [2, 100, 1, 500],
+    [2, 400, 2, 50],
+    [3, 100, 2, 450],
+  ];
+
+  it("switching to Before shows the same text, not the page last shown there", () => {
+    expect(syncedSpot(sync, "after", 2, 120)).toEqual({ page: 1, y: 520 });
+    expect(syncedSpot(sync, "after", 2, 390)).toEqual({ page: 2, y: 40 });
+    expect(syncedSpot(sync, "after", 3, 300)).toEqual({ page: 2, y: 650 });
+    // And back.
+    expect(syncedSpot(sync, "before", 1, 520)).toEqual({ page: 2, y: 120 });
+    expect(syncedSpot(sync, "before", 2, 60)).toEqual({ page: 2, y: 410 });
+  });
+
+  it("on a page with no text in common, goes to the nearest that has", () => {
+    // After's page 4 is all new: the last pair before it.
+    expect(syncedSpot(sync, "after", 4, 300)).toEqual({ page: 2, y: 450 });
+    // Before's page 3 doesn't exist in the pairs: the last one before it.
+    expect(syncedSpot(sync, "before", 3, 10)).toEqual({ page: 3, y: 100 });
+    // No pairs at all: the page number is kept (null).
+    expect(syncedSpot([], "after", 2, 100)).toBeNull();
+  });
+
+  it("goes straight to a page: typed, Home and End", () => {
+    expect(pageTyped("17", 40)).toBe(17);
+    expect(pageTyped(" 99 ", 40)).toBe(40);
+    expect(pageTyped("0", 40)).toBe(1);
+    expect(pageTyped("x", 40)).toBeNull();
+    const at = { side: "after" as const, shown: { after: 5, before: 4 }, count: 40, hasBefore: true };
+    expect(viewerKey("Home", at)).toEqual({ side: "after", page: 1 });
+    expect(viewerKey("End", at)).toEqual({ side: "after", page: 40 });
+    expect(viewerKey("End", { ...at, shown: { after: 40, before: 4 } })).toBeNull();
   });
 });
 

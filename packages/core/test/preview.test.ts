@@ -29,7 +29,7 @@ import {
   readJson,
 } from "../src/preview/builder.js";
 import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
-import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, sameFormulaOrder, wordDiff } from "../src/preview/words.js";
+import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, sameFormulaOrder, syncPoints, wordDiff } from "../src/preview/words.js";
 import { sha256 } from "../src/text.js";
 import { edit, git, PAPER, setup, write } from "./helpers.js";
 
@@ -1110,6 +1110,7 @@ describe("the whole document with every change (stet preview all)", () => {
         base: req.base,
         key: `${req.key}-0123456789ab`,
         root: "main.tex",
+        sync: [],
         typesetter: "LaTeX",
         pages: { after: 1, before: 1 },
         changes: req.ids.map((id, k) => ({ id, file: req.changes[k]!.file, after: { page: 1, marks: [] }, before: null })),
@@ -1170,5 +1171,43 @@ describe("the whole document with every change (stet preview all)", () => {
     const { stet } = await setup({ "main.tex": PAPER });
     expect(await stet.previewDocument()).toMatchObject({ status: "no-spot" });
     await expect(stet.previewDocument({ around: "9.9" })).rejects.toThrow(/No change 9\.9/);
+  });
+});
+
+describe("the same place in both versions of the whole document (feedback on stet preview all)", () => {
+  // Lines of one word each, 20 points apart, 10 lines to a page.
+  const doc = (words: string[]) =>
+    words.map((text, k) => ({ text, page: 1 + Math.floor(k / 10), x0: 72, y0: 100 + 20 * (k % 10), x1: 100, y1: 110 + 20 * (k % 10) }));
+  const base = Array.from({ length: 30 }, (_, k) => `w${k}`);
+
+  it("pairs the words both versions have, across a page a change pushed them onto", () => {
+    // Three lines added after w4: w5 onwards is three lines further down, w7 onwards on the next page.
+    const after = doc([...base.slice(0, 5), "new1", "new2", "new3", ...base.slice(5)]);
+    const sync = syncPoints(doc(base), after);
+    const of = (afterPage: number, afterY: number) => sync.find((s) => s[0] === afterPage && s[1] === afterY);
+    expect(of(1, 100)).toEqual([1, 100, 1, 100]); // w0: where it was
+    expect(of(1, 260)).toEqual([1, 260, 1, 200]); // w5: three lines further down
+    expect(of(2, 100)).toEqual([2, 100, 1, 240]); // w7: now on page 2, was on page 1
+    expect(of(4, 140)).toEqual([4, 140, 3, 280]); // w29: the last
+    // The added lines have no pair.
+    expect(sync.some((s) => s[0] === 1 && [200, 220, 240].includes(s[1]))).toBe(false);
+  });
+
+  it("keeps one pair per line and a few per page", () => {
+    const many = Array.from({ length: 10 }, (_, k) => ({ text: `a${k}`, page: 1, x0: 72 + 30 * k, y0: 100, x1: 95 + 30 * k, y1: 110 }));
+    expect(syncPoints(many, many)).toEqual([[1, 100, 1, 100]]);
+    const lines = doc(Array.from({ length: 10 }, (_, k) => `l${k}`));
+    expect(syncPoints(lines, lines, 4)).toEqual([
+      [1, 100, 1, 100],
+      [1, 160, 1, 160],
+      [1, 220, 1, 220],
+      [1, 280, 1, 280],
+    ]);
+  });
+
+  it("gives up rather than take long where the versions have little in common", () => {
+    const a = doc(Array.from({ length: 40 }, (_, k) => `a${k}`));
+    const b = doc(Array.from({ length: 40 }, (_, k) => `b${k}`));
+    expect(syncPoints(a, b, 24, 10)).toEqual([]);
   });
 });

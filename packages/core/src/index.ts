@@ -38,7 +38,7 @@ export { type DeliveredNote, describeNote } from "./notes.js";
 export { foldPath, pathExists } from "./paths.js";
 export type { ChangeSpot, DocumentChange, DocumentPreviewResult, Missing, PageSide, PageView, PreviewImage, PreviewResult } from "./preview/builder.js";
 export type { PreviewConfig, PreviewEnv } from "./preview/env.js";
-export type { Box } from "./preview/words.js";
+export type { Box, SyncPoint } from "./preview/words.js";
 export type { ReviewChange, ReviewDocument } from "./review.js";
 export type { GroupExtras } from "./service/groups.js";
 export type { AcceptResult, AgentStatus, ItemFilter, ProfileImport, SubmitResult, SyncResult, UndoResult } from "./service.js";

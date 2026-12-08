@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+The preview of all changes, easier to move around in:
+- **Go straight to a page:** type its number in the bar (or press `G`), and `Home` and `End` go to the first and last page. Only ◀ and ▶ turned pages, one at a time. A page you turn or jump to opens at its top, not where the last one was scrolled to.
+- **After and Before show the same place.** Switching shows the other version at the text you were looking at, on whichever page it is there. Before stayed on the page last shown in it, often the title page. Stet pairs the words both versions share when it builds the preview (previews of all changes built before are built again).
+- **A tidier bar:** the changes on one row (the list with ↑ and ↓, Show in editor, This change alone), the page on the next (After and Before, the page, zoom). The keys are behind **?**.
+
 - **Typst: Stet asks again about hidden proposals.** Tinymist turns VS Code's inline hints off in Typst files, which hides proposed text when word wrap is on. Stet offers to turn them back on, but versions up to 0.24.0 noted the question as answered as soon as it appeared, and 0.25.0 read that as **Leave it**: proposals stayed hidden without a word. Only **Leave it** is remembered now, and the old notes are ignored, so you are asked once more.
 
 ## 0.25.0 — 2026-12-08

@@ -14,7 +14,19 @@ import { replaceFile, writeInside } from "../safefs.js";
 import { type Eol, fromLf, isSafeRepoPath, lineOf, sha256 } from "../text.js";
 import type { Token } from "../tokenizer.js";
 import { type IsolatedSession, openIsolated, type PreviewConfig, type PreviewEnv, runIsolated } from "./env.js";
-import { type ChangeSpan, type Located, locateChanges, type PageMarks, type PdfWord, pageMarks, parseWords, type SyncBox, wordDiff } from "./words.js";
+import {
+  type ChangeSpan,
+  type Located,
+  locateChanges,
+  type PageMarks,
+  type PdfWord,
+  pageMarks,
+  parseWords,
+  type SyncBox,
+  type SyncPoint,
+  syncPoints,
+  wordDiff,
+} from "./words.js";
 
 /**
  * A cache record, or null when it is missing or can't be read: a record cut short (a crash while
@@ -147,6 +159,8 @@ export type DocumentPreviewResult =
       pages: { after: number; before: number };
       /** In the order given: each change of the preview. */
       changes: DocumentChange[];
+      /** The same places in both versions, to go from one to the other at the same spot (`syncPoints`). */
+      sync: SyncPoint[];
       /** Changes not in the preview, and why (another base, overlapping one that is). Set by the service. */
       left?: { id: string; reason: string }[];
       warning?: { message: string; log: string; count: number; missing?: Missing };
@@ -434,7 +448,9 @@ export class PreviewBuilder {
     const itemDir = join(baseDir, "items", `${req.key}-${doc}`);
     const cached = await readJson<DocumentPreviewResult>(join(itemDir, "result.json"));
     const usable =
-      cached && (cached.status !== "ready" || (cached.marksVersion === MARKS_VERSION && cached.key === basename(itemDir) && cached.base === req.base));
+      cached &&
+      (cached.status !== "ready" ||
+        (cached.marksVersion === MARKS_VERSION && cached.key === basename(itemDir) && cached.base === req.base && Array.isArray(cached.sync)));
     const redo = opts.retry !== undefined && !!cached && (cached.status !== "ready" || !!cached.warning);
     if (usable && !redo) return cached;
     return this.once(itemDir, async () => {
@@ -522,6 +538,7 @@ export class PreviewBuilder {
         typesetter: this.ts.name,
         pages: { after: nAfter, before: nBefore },
         changes,
+        sync: syncPoints(bWords, aWords),
         ...(fresh.length
           ? {
               warning: {

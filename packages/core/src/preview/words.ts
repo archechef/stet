@@ -481,3 +481,50 @@ export function wordBoxes(found: PdfWord[]): SyncBox[] {
   const page = found[0]!.page;
   return found.filter((w) => w.page === page).map((w) => ({ page, h: w.x0, v: w.y1, W: w.x1 - w.x0, H: w.y1 - w.y0 }));
 }
+
+/**
+ * Where the same text is in two versions of a document: `[afterPage, afterY, beforePage, beforeY]`
+ * (y: the top of a word both versions have, in PDF points). A view goes from a place in one version
+ * to the same place in the other with them (`syncedSpot` in the webview); the pages alone drift
+ * apart as soon as a change adds or removes a line. One point per line of the after version, at most
+ * `perPage` on a page, evenly spread. Empty when the versions differ too much to pair their words
+ * quickly (more than `maxEdits` words): the view then keeps the page number.
+ */
+export type SyncPoint = [number, number, number, number];
+
+export function syncPoints(before: PdfWord[], after: PdfWord[], perPage = 24, maxEdits = 20000): SyncPoint[] {
+  const parts = diffArrays(
+    before.map((w) => w.text),
+    after.map((w) => w.text),
+    { maxEditLength: maxEdits },
+  );
+  if (!parts) return [];
+  const byPage = new Map<number, SyncPoint[]>();
+  let i = 0;
+  let j = 0;
+  for (const ch of parts) {
+    const n = ch.count ?? ch.value.length;
+    if (ch.removed) i += n;
+    else if (ch.added) j += n;
+    else {
+      for (let k = 0; k < n; k++) {
+        const b = before[i + k]!;
+        const a = after[j + k]!;
+        const on = byPage.get(a.page) ?? byPage.set(a.page, []).get(a.page)!;
+        const last = on[on.length - 1];
+        // One per line: the first shared word of each.
+        if (last && Math.abs(last[1] - a.y0) < 2 && last[2] === b.page) continue;
+        on.push([a.page, a.y0, b.page, b.y0]);
+      }
+      i += n;
+      j += n;
+    }
+  }
+  const out: SyncPoint[] = [];
+  for (const page of [...byPage.keys()].sort((x, y) => x - y)) {
+    const on = byPage.get(page)!;
+    if (on.length <= perPage) out.push(...on);
+    else for (let k = 0; k < perPage; k++) out.push(on[Math.round((k * (on.length - 1)) / (perPage - 1))]!);
+  }
+  return out;
+}

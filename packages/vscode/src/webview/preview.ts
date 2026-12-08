@@ -3,7 +3,7 @@
  * to `dist/preview.js` for the browser and type-checked with the DOM's types
  * (`tsconfig.webview.json`). The page gives it its pages as JSON in `#stet-pages`.
  */
-import { changeKey, documentNote, frameKey, markNote, pageAlt, viewerKey } from "./keys.js";
+import { changeKey, documentNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
@@ -45,6 +45,8 @@ interface Spot {
 interface DocumentPages {
   mode: "document";
   pages: { after: number; before: number };
+  /** The same places in both versions: [afterPage, afterY, beforePage, beforeY], y in points. */
+  sync: [number, number, number, number][];
   changes: { id: string; label: string; after: Spot | null; before: Spot | null }[];
   start: string | null;
 }
@@ -227,6 +229,7 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   const sheet = frame.querySelector(".sheet") as HTMLElement;
   const im = imageOf(sheet);
   const pageNo = byId("pageno") as HTMLElement;
+  const pageIn = byId<HTMLInputElement>("pagein") as HTMLInputElement;
   const prev = byId<HTMLButtonElement>("prev") as HTMLButtonElement;
   const next = byId<HTMLButtonElement>("next") as HTMLButtonElement;
   const list = byId<HTMLSelectElement>("change") as HTMLSelectElement;
@@ -238,6 +241,8 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     doc.changes.findIndex((c) => c.id === doc.start),
   );
   const cache: Record<string, Picture> = {};
+  /** The picture shown, for where on it the view is (`here`). */
+  let picture: Picture | null = null;
   /** Where to put the page once its picture is there: the mark to centre. */
   let centre: Mark | null = null;
   const drawn: { box: HTMLElement; id: string }[] = [];
@@ -281,7 +286,9 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
       else if (spot.approx) draw(spot.approx, "approx" + now, c.id);
       marked++;
     });
-    pageNo.textContent = "page " + n + " of " + count(s);
+    pageIn.value = String(n);
+    pageNo.textContent = "of " + count(s);
+    picture = data;
     prev.disabled = n <= 1;
     next.disabled = n >= count(s);
     for (const v of ["after", "before"] as const) {
@@ -310,7 +317,8 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   const goto = (s: Version, n: number) => {
     const known = cache[s + n];
     if (known) return show(s, n, known);
-    pageNo.textContent = "page " + n + " …";
+    pageIn.value = String(n);
+    pageNo.textContent = "of " + count(s) + " …";
     side = s;
     shown[s] = n;
     vscode.postMessage({ type: "page", version: s, n });
@@ -341,7 +349,7 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     }
     if (m?.type !== "page") return;
     if (m.error) {
-      pageNo.textContent = "page " + m.n + " couldn't be rendered";
+      pageNo.textContent = "of " + count(m.version) + ": page " + m.n + " couldn't be rendered";
       return;
     }
     cache[m.version + m.n] = m;
@@ -371,12 +379,63 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     const b = byId(id);
     if (b) b.onclick = act;
   }
+  /** Where the view is on the page shown: the middle of the frame, in the page's points. */
+  const here = (): number | null => {
+    if (!picture || !sheet.clientHeight) return null;
+    return ((frame.scrollTop + frame.clientHeight / 2) / sheet.clientHeight) * picture.height;
+  };
+  /** The other version at the same place: the same words in the middle (`syncedSpot`), else the same page number. */
+  const flip = (s: Version) => {
+    if (s === side) return;
+    const y = here();
+    const to = y === null ? null : syncedSpot(doc.sync, side, shown[side], y);
+    if (to) centre = { x0: 0, y0: to.y, x1: 0, y1: to.y };
+    goto(s, clamp(to ? to.page : shown[side], 1, count(s)));
+  };
   const after = byId("show-after");
-  if (after) after.onclick = () => goto("after", shown.after);
+  if (after) after.onclick = () => flip("after");
   const before = byId("show-before");
-  if (before) before.onclick = () => goto("before", shown.before);
-  prev.onclick = () => goto(side, shown[side] - 1);
-  next.onclick = () => goto(side, shown[side] + 1);
+  if (before) before.onclick = () => flip("before");
+  /** Another page of the same version, from its top (it opened where the last one was scrolled to, often its blank bottom). */
+  const turn = (n: number) => {
+    centre = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    goto(side, n);
+  };
+  prev.onclick = () => turn(shown[side] - 1);
+  next.onclick = () => turn(shown[side] + 1);
+  // A page by its number: typed, then Enter (or leaving the box).
+  pageIn.addEventListener("change", () => {
+    const n = pageTyped(pageIn.value, count(side));
+    if (n === null || n === shown[side]) pageIn.value = String(shown[side]);
+    else turn(n);
+  });
+  pageIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      pageIn.dispatchEvent(new Event("change"));
+      frame.focus();
+      e.preventDefault();
+    } else if (e.key === "Escape") {
+      pageIn.value = String(shown[side]);
+      frame.focus();
+      e.preventDefault();
+    }
+  });
+  pageIn.addEventListener("focus", () => pageIn.select());
+  // The page fills the panel below what is above it.
+  const size = () => {
+    frame.style.height = Math.max(240, window.innerHeight - frame.offsetTop - 10) + "px";
+  };
+  size();
+  window.addEventListener("resize", size);
+  for (const d of document.querySelectorAll("details")) d.addEventListener("toggle", size);
+  const help = byId("keys-help");
+  const keys = byId("keys");
+  if (help && keys)
+    help.onclick = () => {
+      keys.hidden = !keys.hidden;
+      help.setAttribute("aria-expanded", String(!keys.hidden));
+      size();
+    };
   frame.addEventListener("keydown", (e) => {
     const c = changeKey(e.key);
     if (c) {
@@ -385,9 +444,15 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
       e.preventDefault();
       return;
     }
+    if (e.key === "g" || e.key === "G") {
+      pageIn.focus();
+      e.preventDefault();
+      return;
+    }
     const to = viewerKey(e.key, { side, shown, count: count(side), hasBefore: true });
     if (!to) return;
-    goto(to.side, to.page);
+    if (to.side !== side) flip(to.side);
+    else turn(to.page);
     e.preventDefault();
   });
   // A click (not a drag) on a mark: its change.

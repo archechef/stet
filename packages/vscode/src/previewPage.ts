@@ -158,6 +158,7 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
     data = {
       mode: "document",
       pages: r.pages,
+      sync: r.sync ?? [],
       changes: r.changes.map((c) => ({ id: c.id, label: label(c), after: c.after, before: c.before })),
       start: start && r.changes.some((c) => c.id === start) ? start : (r.changes.find((c) => c.after)?.id ?? null),
     };
@@ -172,20 +173,30 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
       (r.warning
         ? `<p class="warn">${html(r.warning.message)}</p>${extrasButton(r.warning.missing)}${RETRY}<details><summary>${html(r.typesetter)} log</summary><pre>${html(r.warning.log)}</pre></details>`
         : "") +
-      `<div class="zoom">` +
-      `<label for="change" class="muted">Change</label> <select id="change" title="Go to a change (N and P: the next and previous)">${r.changes
+      // Two rows: the changes (which one, and what to do with it), then the page (version, page, zoom).
+      `<div class="zoom bar">` +
+      `<div class="row">` +
+      `<span class="group grow" role="group" aria-label="Changes"><label for="change" class="muted">Change</label>` +
+      `<button id="prev-change" title="Previous change (P)" aria-label="Previous change">↑</button>` +
+      `<select id="change" title="Go to a change (N and P: the next and previous)">${r.changes
         .map((c) => `<option value="${html(c.id)}">${html(label(c))}</option>`)
         .join("")}</select>` +
-      `<button id="prev-change" title="Previous change (P)" aria-label="Previous change">↑</button><button id="next-change" title="Next change (N)" aria-label="Next change">↓</button>` +
-      `<button id="open-change" title="Show this change in the editor (Enter)">Show in editor</button>` +
-      `<button id="single-change" title="This change's own preview, with only what is accepted with it">This change alone</button>` +
-      `<span class="seg" role="group" aria-label="Version"><button id="show-after" class="on" aria-pressed="true" title="With the changes">After</button><button id="show-before" aria-pressed="false" title="Without them">Before</button></span>` +
-      `<button id="prev" title="Previous page" aria-label="Previous page">◀</button><span id="pageno" class="muted" aria-live="polite"></span><button id="next" title="Next page" aria-label="Next page">▶</button>` +
-      ZOOM_BUTTONS +
-      `<span id="level" class="muted" aria-live="polite"></span>` +
-      `<span class="muted hint">click a mark to show its change · N/P next and previous change · Page Up/Down turn pages, A/B after and before</span></div>` +
+      `<button id="next-change" title="Next change (N)" aria-label="Next change">↓</button></span>` +
+      `<span class="group"><button id="open-change" title="Show this change in the editor (Enter)">Show in editor</button>` +
+      `<button id="single-change" title="This change's own preview, with only what is accepted with it">This change alone</button></span>` +
+      `</div><div class="row">` +
+      `<span class="seg" role="group" aria-label="Version"><button id="show-after" class="on" aria-pressed="true" title="With the changes (A)">After</button><button id="show-before" aria-pressed="false" title="Without them, at the same place (B)">Before</button></span>` +
+      `<span class="group" role="group" aria-label="Pages"><button id="prev" title="Previous page (Page Up)" aria-label="Previous page">◀</button>` +
+      `<label for="pagein" class="muted">Page</label><input id="pagein" type="text" inputmode="numeric" size="4" value="1" title="Go to a page: type its number and press Enter (G)" aria-describedby="pageno">` +
+      `<span id="pageno" class="muted" aria-live="polite">of ${r.pages.after}</span>` +
+      `<button id="next" title="Next page (Page Down)" aria-label="Next page">▶</button></span>` +
+      `<span class="group" role="group" aria-label="Zoom">${ZOOM_BUTTONS}<span id="level" class="muted" aria-live="polite"></span></span>` +
+      `<button id="keys-help" class="help" aria-expanded="false" aria-controls="keys" title="Keys">?</button>` +
+      `</div>` +
+      `<p id="keys" class="muted keys" hidden>N and P: next and previous change · Enter: show it in the editor · click a mark: its change · A and B: after and before, at the same place · Page Up/Down: turn pages · Home/End: first and last page · G: type a page number · Ctrl/Cmd + wheel or + and −: zoom · drag or arrow keys: move</p>` +
+      `</div>` +
       `<p id="marknote" class="warn" role="status" hidden></p>` +
-      `<div class="page tall doc" tabindex="0" role="region" aria-label="A page of the document; arrow keys move it, + and − zoom, Page Up and Page Down turn pages, A and B show it with and without the changes, N and P go to the next and previous change"><div class="sheet"><img alt="A page of the document with the changes" draggable="false"></div></div>`;
+      `<div class="page tall doc" tabindex="0" role="region" aria-label="A page of the document; arrow keys move it, + and − zoom, Page Up and Page Down turn pages, Home and End go to the first and last, G to a page by its number, A and B show the same place with and without the changes, N and P go to the next and previous change"><div class="sheet"><img alt="A page of the document with the changes" draggable="false"></div></div>`;
   } else if (r.status === "no-spot") body = `<p class="muted">${html(r.message)}</p>`;
   else if (r.status === "failed") body = `<p class="warn">${html(r.message)}</p>${extrasButton(r.missing)}${RETRY}<pre>${html(r.log)}</pre>`;
   else {
