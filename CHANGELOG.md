@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A preview includes the images and other binary files a change adds or replaces** (a figure in `#image("…")` or `\includegraphics`, a PDF figure). They were left out of the build, so a document showing an image the agent added didn't compile ("file not found"), and the preview said only that it was shown without them.
+
 ## 0.24.0 — 2026-12-07
 
 PDF previews that marked no change (feedback 2026-12-07):

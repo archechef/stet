@@ -138,11 +138,8 @@ export class Previews {
       .catch(() => null);
     const atBase = await this.stet.textAt(item.baseCommit, item.file);
     const current = now && "text" in now && atBase && now.text !== atBase.text ? { current: now.text } : {};
-    /** Changes a preview can't apply (binary files): named in its note. */
-    const left = new Set<string>();
     const request = async (all: Item[], tag: string): Promise<PreviewRequest | null> => {
       const others = all.filter((i) => i.kind !== "binary");
-      for (const i of all) if (i.kind === "binary") left.add(i.id);
       const texts = others.filter((i) => i.kind === "modify");
       const changes = [await change(item), ...(await Promise.all(texts.map(change)))];
       if (changes.some((c) => !c)) return null;
@@ -152,9 +149,15 @@ export class Previews {
         const eol = i.kind === "rename-file" ? ((await this.stet.textAt(i.baseCommit, i.oldFile!))?.eol ?? "lf") : "lf";
         files.push({ file: i.file, text: i.kind === "delete-file" ? null : i.newText, eol });
       }
+      // Binary files (an image the document shows): written byte for byte from git. They were
+      // left out, and a document showing an image the change adds didn't compile (feedback 2026-12-07).
+      for (const i of all.filter((x) => x.kind === "binary")) {
+        if (i.oldFile) files.push({ file: i.oldFile, text: null, eol: "lf" });
+        files.push(i.newBlob ? { file: i.file, text: null, eol: "lf", blob: i.newBlob } : { file: i.file, text: null, eol: "lf" });
+      }
       const sig = [
         ...changes.map((c) => `${c!.file}:${c!.range.start}:${c!.range.end}:${c!.newText}`),
-        ...files.map((f) => `${f.file}=${f.text === null ? "-" : sha256(f.text)}`),
+        ...files.map((f) => `${f.file}=${f.blob ? `blob:${f.blob}` : f.text === null ? "-" : sha256(f.text)}`),
       ].join("\u0000");
       return {
         base: item.baseCommit,
@@ -213,8 +216,7 @@ export class Previews {
     // The page view of the one shown only: the builds tried before it need none.
     const r = opts.pages && best!.r.status === "ready" && !best!.r.pages ? await builder.preview(best!.req, { pages: true }) : best!.r;
     if (r.status !== "ready") return tries.length > 1 ? { ...r, message: `${r.message} Not together with the other changes of its round either.` } : r;
-    const missing = left.size ? `Without ${[...left].join(", ")}: a preview can't include changes to binary files.` : "";
-    const note = [best!.note, missing].filter(Boolean).join(" ");
+    const note = best!.note;
     return note ? { ...r, note } : r;
   }
 

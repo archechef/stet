@@ -705,7 +705,7 @@ describe("what a preview builds with: the changes accepted with it, in any file 
     }
   };
 
-  it("takes along an added chapter, and says which binary file it can't", async () => {
+  it("takes along an added chapter, and an added figure's bytes (feedback 2026-12-07)", async () => {
     const { stet } = await setup({ "main.tex": PAPER });
     const { worktree: wt } = await stet.newAgent("a");
     write(wt, "chapters/discussion.tex", "\\section{Discussion}\nIt works.\n");
@@ -714,9 +714,67 @@ describe("what a preview builds with: the changes accepted with it, in any file 
     const r = await stet.submit("a", { title: "t" });
     const main = r.items.find((i) => i.file === "main.tex")!;
     const { result, seen } = await capture(() => stet.preview(main.id));
-    expect(seen[0]!.files).toEqual([{ file: "chapters/discussion.tex", text: "\\section{Discussion}\nIt works.\n", eol: "lf" }]);
+    // The figure was left out ("a preview can't include changes to binary files"), and a
+    // document showing it didn't compile: it goes in as its blob, written byte for byte.
     const fig = r.items.find((i) => i.file === "figs/plot.pdf")!;
-    expect((result as { note?: string }).note).toContain(`Without ${fig.id}`);
+    const files = seen.at(-1)!.files!;
+    expect(files).toContainEqual({ file: "chapters/discussion.tex", text: "\\section{Discussion}\nIt works.\n", eol: "lf" });
+    expect(files).toContainEqual({ file: "figs/plot.pdf", text: null, eol: "lf", blob: fig.newBlob });
+    expect((result as { note?: string }).note ?? "").not.toMatch(/binary/);
+  });
+
+  it("writes a binary file's bytes into the build, and replaces a renamed one (feedback 2026-12-07)", async () => {
+    const DOC = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n";
+    const { stet, repo } = await setup({ "main.tex": DOC });
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x10, 0x0a]);
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(repo, "old.png"), bytes);
+    git(repo, "add", "old.png");
+    git(repo, "commit", "-qm", "figure");
+    const base = git(repo, "rev-parse", "HEAD");
+    const blob = git(repo, "rev-parse", "HEAD:old.png");
+    const seenFiles: Record<string, Buffer | null>[] = [];
+    const { readFile } = await import("node:fs/promises");
+    const ts = {
+      ...LATEX.typesetter!,
+      compile: async (_run: unknown, work: string) => {
+        const at = async (f: string) => readFile(join(work, f)).catch(() => null);
+        seenFiles.push({ "old.png": await at("old.png"), "figs/new.png": await at("figs/new.png") });
+        // The base compiles; the changed document is what's looked at.
+        if (seenFiles.length > 1) return { pdf: null, log: "" };
+        const { mkdir, writeFile } = await import("node:fs/promises");
+        await mkdir(join(work, "out"), { recursive: true });
+        await writeFile(join(work, "out", "x.pdf"), "%PDF-1.4\n");
+        return { pdf: join(work, "out", "x.pdf"), log: "" };
+      },
+    };
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "", bin: "/tl/bin", mounts: [["/tl", "/tl"]] as [string, string][] };
+    const b = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, { ...LATEX, typesetter: ts }, "ab");
+    await b.preview({
+      base,
+      key: "1.1-a",
+      target: 0,
+      changes: [{ file: "main.tex", baseText: DOC, eol: "lf", range: { start: 41, end: 46 }, newText: "Words." }],
+      files: [
+        { file: "old.png", text: null, eol: "lf" },
+        { file: "figs/new.png", text: null, eol: "lf", blob },
+      ],
+    });
+    expect(seenFiles).toEqual([
+      { "old.png": bytes, "figs/new.png": null },
+      { "old.png": null, "figs/new.png": bytes },
+    ]);
+    // Only a blob id is taken.
+    const bad = await b
+      .preview({
+        base,
+        key: "1.2-a",
+        target: 0,
+        changes: [{ file: "main.tex", baseText: DOC, eol: "lf", range: { start: 41, end: 46 }, newText: "Other." }],
+        files: [{ file: "x.png", text: null, eol: "lf", blob: "HEAD:old.png" }],
+      })
+      .catch((e: Error) => e);
+    expect(String(bad)).toMatch(/Not a blob id/);
   });
 
   it("takes along a bibliography entry a citation needs", async () => {

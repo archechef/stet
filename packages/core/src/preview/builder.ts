@@ -128,11 +128,15 @@ export interface PreviewChange {
   newText: string;
 }
 
-/** A whole file as a change leaves it: added or renamed to (`text`), or deleted (null). */
+/**
+ * A whole file as a change leaves it: added or renamed to (`text`), deleted (null), or a binary
+ * file's bytes (`blob`, its git blob id: an image the change adds or replaces).
+ */
 export interface PreviewFile {
   file: string;
   text: string | null;
   eol: Eol;
+  blob?: string;
 }
 
 export interface PreviewRequest {
@@ -528,9 +532,9 @@ export class PreviewBuilder {
     const eolOf = (file: string) => req.changes.find((c) => c.file === file)!.eol;
     const written = [
       ...[...files].map(([file, text]) => ({ file, text: fromLf(text, eolOf(file)) as string | null })),
-      ...(req.files ?? []).map((f) => ({ file: f.file, text: f.text === null ? null : fromLf(f.text, f.eol) })),
-    ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-    const id = sha256(JSON.stringify([base.root, ...written.map((w) => [w.file, w.text])])).slice(0, 24);
+      ...(req.files ?? []).map((f) => ({ file: f.file, text: f.text === null ? null : fromLf(f.text, f.eol), ...(f.blob ? { blob: f.blob } : {}) })),
+    ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)) as { file: string; text: string | null; blob?: string }[];
+    const id = sha256(JSON.stringify([base.root, ...written.map((w) => [w.file, w.blob ? `blob:${w.blob}` : w.text])])).slice(0, 24);
     // The tree in `src/`, what came of it in `build.json` beside it: out of reach of the
     // programs that run in the tree later (finding a change on the page), as for the base.
     const dir = join(baseDir, "docs", id);
@@ -552,7 +556,9 @@ export class PreviewBuilder {
         // The base's PDF must not pass for this build's if this one produces none.
         for (const out of this.ts.outputs(base.root)) await rm(join(work, out), { force: true });
         for (const w of written) {
-          if (w.text === null) await rm(join(work, w.file), { force: true });
+          // An image the change adds: its bytes from git (the agent's workspace shares the repository's objects).
+          if (w.blob) await writeInside(work, w.file, await this.blobBytes(w.blob));
+          else if (w.text === null) await rm(join(work, w.file), { force: true });
           else await writeInside(work, w.file, w.text);
         }
         const built = await this.ts.compile(this.run, work, base.root, this.cfg);
@@ -567,6 +573,14 @@ export class PreviewBuilder {
         if (existsSync(tree)) await rm(tmp, { recursive: true, force: true });
       }
     });
+  }
+
+  /** A blob's bytes. Only a blob id is taken: anything else would name another object. */
+  private async blobBytes(blob: string): Promise<Buffer> {
+    if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(blob)) throw new Error(`Not a blob id: ${blob}`);
+    const r = await this.repo.runRaw(["cat-file", "blob", blob]);
+    if (r.code !== 0) throw new Error(`Git has no blob ${blob}.`);
+    return r.stdout;
   }
 
   /** Keep the newest few compiled documents of a base (each is a copy of the project). */
