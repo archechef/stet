@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 — 2026-12-08
 
+New:
 - **A PDF preview of the whole document with every change still to decide**, as accepting them all would make it (your saved wording where you have one), compiled once. Each change is marked on its page; the current one stands out. Go from change to change with the list, `N` and `P`, or a click on a mark; **Show in editor** (Enter) opens the change, and **This change alone** its own preview. After and Before, zoom, the pages, warnings and **Try again** work as in a change's preview, and the change's preview has **All changes** to come back. Changes proposed against another version of the project, or overlapping one already in the preview, are listed as left out. In VS Code: **PDF preview of all changes** in the Stet panel's title bar and a change's right-click menu, or `Shift+P` in the panel. On the command line: `stet preview all`, and `--page n [--before]` for a page.
+
+Fixes, mostly to previews and Typst:
 - **A preview includes the images and other binary files a change adds or replaces** (a figure in `#image("…")` or `\includegraphics`, a PDF figure). They were left out of the build, so a document showing an image the agent added didn't compile ("file not found"), and the preview said only that it was shown without them.
 - **Typst: a doubled space in a string of code is proposed**, wherever the string is (`return "two  words"`). Only strings after `#name`, `(`, `,`, `:` or `=` were seen as strings. Others were taken for reflow and dropped, so accepting everything Stet offered could leave a document that didn't compile.
 - **Typst: a renamed label is linked with `#link(<label>)`**, as with `#ref` and `@label`. Accepting the rename alone left the link to a label that no longer exists.
