@@ -16,6 +16,40 @@ const HIGHLIGHT: Record<string, string> = {
 };
 const HIGHLIGHT_PREVIOUS = "stet.highlightPrevious";
 
+type Colors = Record<string, unknown>;
+type ColorScopes = { globalValue?: Colors; workspaceValue?: Colors; workspaceFolderValue?: Colors } | undefined;
+
+/**
+ * Whether proposed text is green where Stet's colours apply: in the user's settings (`user`), and
+ * in effect (`effective`), where the workspace's or a folder's settings, or a block for the current
+ * theme, may set these colours over the user's. `overriddenBy`: those settings, named. The toggle
+ * said "now green" and ticked itself while a workspace colour still applied (usability review v0.25.0).
+ */
+export function highlightState(c: ColorScopes, theme: string): { user: boolean; effective: boolean; overriddenBy: string[] } {
+  const scopes: [string, Colors | undefined][] = [
+    ["your user settings", c?.globalValue],
+    ["the workspace's settings", c?.workspaceValue],
+    ["the folder's settings", c?.workspaceFolderValue],
+  ];
+  const themed = (v: Colors | undefined) => (v?.[`[${theme}]`] as Colors | undefined) ?? {};
+  const value = (k: string) => {
+    let out: unknown;
+    for (const [, v] of scopes) if (v && k in v) out = v[k];
+    for (const [, v] of scopes) if (k in themed(v)) out = themed(v)[k];
+    return out;
+  };
+  const overriddenBy = scopes.flatMap(([name, v], i) => {
+    const plain = i > 0 && Object.keys(HIGHLIGHT).some((k) => v && k in v && v[k] !== HIGHLIGHT[k]);
+    const byTheme = Object.keys(HIGHLIGHT).some((k) => k in themed(v) && themed(v)[k] !== HIGHLIGHT[k]);
+    return plain ? [name] : byTheme ? [`${name} (for the theme ${theme})`] : [];
+  });
+  return {
+    user: Object.entries(HIGHLIGHT).every(([k, v]) => c?.globalValue?.[k] === v),
+    effective: Object.entries(HIGHLIGHT).every(([k, v]) => value(k) === v),
+    overriddenBy,
+  };
+}
+
 export class ViewOptions {
   constructor(private readonly ext: StetExtension) {}
 
@@ -94,10 +128,15 @@ export class ViewOptions {
     return { ...(vscode.workspace.getConfiguration("workbench").inspect<Record<string, unknown>>("colorCustomizations")?.globalValue ?? {}) };
   }
 
-  /** Whether proposed text is green in word-wrapped editors too (Stet's colours are set). */
+  /** Where Stet's colours are set, and whether they are in effect (`highlightState`). */
+  private highlightNow() {
+    const wb = vscode.workspace.getConfiguration("workbench");
+    return highlightState(wb.inspect<Colors>("colorCustomizations"), wb.get<string>("colorTheme") ?? "");
+  }
+
+  /** Whether proposed text is green in word-wrapped editors too: Stet's colours, in effect here. */
   highlighted(): boolean {
-    const cc = this.colorCustomizations();
-    return Object.entries(HIGHLIGHT).every(([k, v]) => cc[k] === v);
+    return this.highlightNow().effective;
   }
 
   async updateHighlightContext(): Promise<void> {
@@ -106,6 +145,23 @@ export class ViewOptions {
 
   /** View options: green proposed text in word-wrapped editors, or back to the theme's colours. */
   async setHighlight(on: boolean): Promise<void> {
+    // Settings over the user's would keep their colour: said before anything changes.
+    const now = this.highlightNow();
+    const over = now.overriddenBy;
+    if (on && over.length) {
+      const open = "Open workspace settings";
+      // Already set for the user (the tick shows what is in effect): the way back is to take it out.
+      const anyway = now.user ? "Turn it off in my user settings" : "Set it in my user settings anyway";
+      const pick = await vscode.window.showWarningMessage(
+        `Proposed text can't turn green here: ${over.join(" and ")} set${over.length === 1 ? "s" : ""} its colour (workbench.colorCustomizations), which wins over Stet's plain colours in your user settings.`,
+        { modal: true, detail: "Remove those colours there for Stet's green to apply. Set in your user settings, it applies in other workspaces." },
+        open,
+        anyway,
+      );
+      if (pick === open) return void (await vscode.commands.executeCommand("workbench.action.openWorkspaceSettingsFile"));
+      if (pick !== anyway) return;
+      if (now.user) return this.setHighlight(false);
+    }
     const cc = this.colorCustomizations();
     if (on) {
       // Keep the user's own values for these keys, to restore them when switched off.
@@ -125,7 +181,11 @@ export class ViewOptions {
       .getConfiguration("workbench")
       .update("colorCustomizations", Object.keys(cc).length ? cc : undefined, vscode.ConfigurationTarget.Global);
     await this.updateHighlightContext();
-    if (on) {
+    if (on && !this.highlighted()) {
+      void vscode.window.showInformationMessage(
+        "Stet's green is set in your user settings, for other workspaces; here proposed text keeps the colour this workspace's settings give it. Untick it in View options to undo.",
+      );
+    } else if (on) {
       void vscode.window.showInformationMessage(
         "Stet: proposed text is now green in word-wrapped editors too (without word wrap it always is). " +
           "This colours parameter-name hints in your user settings; other extensions' parameter hints turn green as well. Untick it in View options to undo.",

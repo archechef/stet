@@ -22,11 +22,23 @@ import { AGENT_ID, archiveChoices, suggestAgentId } from "../questions.js";
 /** Put a folder path on the clipboard, in the form the platform's apps expect (backslashes on Windows). */
 const copyPath = (p: string) => vscode.env.clipboard.writeText(process.platform === "win32" ? p.replace(/\//g, "\\") : p);
 
+/**
+ * What to do with a new workspace: Claude and Codex find their instructions and the Stet tools in
+ * it; any other agent reads the instructions in AGENTS.override.md and uses `stet submit` and
+ * `stet feedback` (usability review v0.25.0: it was promised tools it doesn't get).
+ */
+export function workspaceHint(kind: AgentKind, app: string): string {
+  return kind === "other"
+    ? "Open this folder in your agent and have it read AGENTS.override.md there: it says how to propose changes (stet submit) and read your feedback (stet feedback)."
+    : `Open this folder in ${app}; the agent's instructions and tools are already set up there.`;
+}
+
 export class AgentCommands {
   constructor(private readonly ext: StetExtension) {}
 
   async newAgent(): Promise<void> {
     const p = await this.ext.setupWizard.pickProject();
+    if (p === null) return; // "Which project?" cancelled
     if (!p && this.ext.agentOf) {
       const open = await vscode.window.showInformationMessage(
         "This window is an agent's workspace: create agents in the window of your project.",
@@ -67,7 +79,7 @@ export class AgentCommands {
     ];
     const pick = await vscode.window.showQuickPick(actions, {
       title: created ? `Workspace ${agent.id} is ready: ${agent.worktree}` : `Workspace ${agent.id}: ${agent.worktree}`,
-      placeHolder: `Open this folder in ${app}; the agent's instructions and tools are already set up there.`,
+      placeHolder: workspaceHint(agent.kind, app),
     });
     if (!pick) return;
     const uri = vscode.Uri.file(agent.worktree);

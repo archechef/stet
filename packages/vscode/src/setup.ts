@@ -9,14 +9,43 @@ import type { Project } from "./project.js";
 export class SetupWizard {
   constructor(private readonly ext: StetExtension) {}
 
-  async pickProject(): Promise<Project | undefined> {
+  /**
+   * The project to act on: the only one, or the one picked. Undefined when there is none; null when
+   * the user cancelled "Which project?", which is no reason to say "set up Stet first" (usability
+   * review v0.25.0).
+   */
+  async pickProject(): Promise<Project | undefined | null> {
     const ps = this.ext.allProjects();
     if (ps.length <= 1) return ps[0];
     const pick = await vscode.window.showQuickPick(
       ps.map((p) => ({ label: p.name, description: p.mainPath, p })),
       { title: "Which project?" },
     );
-    return pick?.p;
+    return pick ? pick.p : null;
+  }
+
+  /**
+   * Which language the project is written in, where its files are of several: the id, undefined
+   * where there is nothing to ask, null if the user cancelled.
+   */
+  private async askLanguage(
+    folderName: string,
+    l: { languages: [string, number][]; names: Record<string, string>; fromLibrary: string[] },
+  ): Promise<string | undefined | null> {
+    if (l.languages.length <= 1) return undefined;
+    const name = (id: string) => l.names[id] ?? id;
+    const pick = await vscode.window.showQuickPick(
+      l.languages.map(([id, n], k) => ({
+        label: name(id),
+        description: `${plural(n, "file")}${k === 0 ? " (most)" : ""}${l.fromLibrary.includes(id) ? " · from your profile library" : ""}`,
+        id,
+      })),
+      {
+        title: `${folderName} has ${l.languages.map(([id, n]) => `${n} ${name(id)}`).join(" and ")} files: which language is the project written in?`,
+        placeHolder: "Agents' instructions and examples follow it",
+      },
+    );
+    return pick ? pick.id : null;
   }
 
   async setup(): Promise<void> {
@@ -96,7 +125,16 @@ export class SetupWizard {
         if (go !== "Set up anyway") return;
       }
       const isRepo = (await repo.tryRun(["rev-parse", "--is-inside-work-tree"])) === "true";
+      /** The language picked, if asked: before the first commit, where there is one to make. */
+      let language: string | undefined;
+      let askedLanguage = false;
       if (!isRepo || !(await repo.revParse("HEAD"))) {
+        // Asked before anything is committed: Escape here changes nothing. Asked after the commit,
+        // Escape left the commit made and Stet not set up (usability review v0.25.0).
+        const picked = await this.askLanguage(folder.name, await Stet.languagesOf(files));
+        if (picked === null) return;
+        language = picked;
+        askedLanguage = true;
         // One question for a new repository and its first commit (it was two in a row), with the
         // build files left out if you like: they went into that commit.
         const ignores = files.includes(".gitignore") ? [] : buildIgnores(files);
@@ -138,24 +176,12 @@ export class SetupWizard {
       const { setUp: already, languages: counts, names: languageNames, fromLibrary } = await Stet.inspectSetup(dir, loc);
       // Files of several languages: asked, not guessed (a Typst thesis with one old .tex file was
       // set up as LaTeX without a word).
-      if (!already) {
-        if (counts.length > 1) {
-          const name = (id: string) => languageNames[id] ?? id;
-          const pick = await vscode.window.showQuickPick(
-            counts.map(([id, n], k) => ({
-              label: name(id),
-              description: `${plural(n, "file")}${k === 0 ? " (most)" : ""}${fromLibrary.includes(id) ? " · from your profile library" : ""}`,
-              id,
-            })),
-            {
-              title: `${folder.name} has ${counts.map(([id, n]) => `${n} ${name(id)}`).join(" and ")} files: which language is the project written in?`,
-              placeHolder: "Agents' instructions and examples follow it",
-            },
-          );
-          if (!pick) return;
-          opts.language = pick.id;
-        }
+      if (!already && !askedLanguage) {
+        const picked = await this.askLanguage(folder.name, { languages: counts, names: languageNames, fromLibrary });
+        if (picked === null) return;
+        language = picked;
       }
+      if (!already && language) opts.language = language;
       // No branch checked out (Jujutsu leaves git's HEAD detached) and none of the usual names:
       // asked which, where setup failed with "Can't determine the main branch" (release readiness follow-up).
       if (!already && !(await repo.tryRun(["symbolic-ref", "--short", "HEAD"]))) {
@@ -205,6 +231,7 @@ export class SetupWizard {
    */
   async importProfile(): Promise<void> {
     const p = await this.pickProject();
+    if (p === null) return;
     if (!p) return void vscode.window.showInformationMessage("Set up the project first (Stet: Set up project), then import a language profile.");
     const library = (await p.stet.profileLibrary().catch(() => [])).filter((e) => !e.current);
     let r: Awaited<ReturnType<typeof p.stet.importProfile>> | undefined;

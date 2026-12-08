@@ -187,13 +187,14 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
       `</div><div class="row">` +
       `<span class="seg" role="group" aria-label="Version"><button id="show-after" class="on" aria-pressed="true" title="With the changes (A)">After</button><button id="show-before" aria-pressed="false" title="Without them, at the same place (B)">Before</button></span>` +
       `<span class="group" role="group" aria-label="Pages"><button id="prev" title="Previous page (Page Up)" aria-label="Previous page">◀</button>` +
-      `<label for="pagein" class="muted">Page</label><input id="pagein" type="text" inputmode="numeric" size="4" value="1" title="Go to a page: type its number and press Enter (G)" aria-describedby="pageno">` +
+      `<label for="pagein" class="muted">Page</label><input id="pagein" type="text" inputmode="numeric" size="4" value="1" title="Go to a page: type its number and press Enter (G from the page or the bar)" aria-describedby="pageno">` +
       `<span id="pageno" class="muted" aria-live="polite">of ${r.pages.after}</span>` +
-      `<button id="next" title="Next page (Page Down)" aria-label="Next page">▶</button></span>` +
+      `<button id="next" title="Next page (Page Down)" aria-label="Next page">▶</button>` +
+      `<span id="pageerr" class="warn" role="alert" hidden></span></span>` +
       `<span class="group" role="group" aria-label="Zoom">${ZOOM_BUTTONS}<span id="level" class="muted" aria-live="polite"></span></span>` +
       `<button id="keys-help" class="help" aria-expanded="false" aria-controls="keys" title="Keys">?</button>` +
       `</div>` +
-      `<p id="keys" class="muted keys" hidden>N and P: next and previous change · Enter: show it in the editor · click a mark: its change · A and B: after and before, at the same place · Page Up/Down: turn pages · Home/End: first and last page · G: type a page number · Ctrl/Cmd + wheel or + and −: zoom · drag or arrow keys: move</p>` +
+      `<p id="keys" class="muted keys" hidden>With the page selected (click it): N and P: next and previous change · Enter: show it in the editor · click a mark: its change · A and B: after and before, at the same place · Page Up/Down: turn pages · Home/End: first and last page · G (also from the bar): type a page number · Ctrl/Cmd + wheel or + and −: zoom · drag or arrow keys: move</p>` +
       `</div>` +
       `<p id="marknote" class="warn" role="status" hidden></p>` +
       `<div class="page tall doc" tabindex="0" role="region" aria-label="A page of the document; arrow keys move it, + and − zoom, Page Up and Page Down turn pages, Home and End go to the first and last, G to a page by its number, A and B show the same place with and without the changes, N and P go to the next and previous change"><div class="sheet"><img alt="A page of the document with the changes" draggable="false"></div></div>`;

@@ -181,6 +181,8 @@ writeFileSync(
     Array.from({ length: 120 }, (_, i) => `\n% Line ${i + 1}.`).join("") +
     "\n",
 );
+// A change kept pending to the end, so the review checks late in the suite have two to tell apart.
+writeFileSync(join(repo, "notes.tex"), "% Notes.\nThese notes are kept short.\n");
 git(repo, "add", "-A");
 git(repo, "commit", "-qm", "init");
 
@@ -202,6 +204,8 @@ writeFileSync(
     "several lines. The agent adds a long sentence right here, which is much longer than the forty-three characters VS Code shows of an inline hint by default, so that it has to wrap over two or three screen lines to be read at all.",
   ),
 );
+const n = join(agent.worktree, "notes.tex");
+writeFileSync(n, readFileSync(n, "utf8").replace("kept short", "kept brief"));
 const r = await stet.submit("claude-1", { title: "Polish wording", rationale: "Clearer terms." });
 // Whether previews can compile here (TeX or its image): without (as in CI), the checks that need a
 // compiled page are reported as skipped, and the panel must say what is missing instead.

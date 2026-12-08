@@ -7,7 +7,7 @@ import { inProject } from "../comments.js";
 import type { El } from "../common.js";
 import { EDIT_SCHEME, EditFiles } from "../edits.js";
 import type { StetExtension } from "../extension.js";
-import { fromPanel, type Ref } from "../model.js";
+import { commandTarget, fromPanel, type Ref } from "../model.js";
 import { previewPlace } from "../preview.js";
 import type { Project } from "../project.js";
 import {
@@ -21,7 +21,7 @@ import {
   type ScopeQuestion,
   scopeQuestion,
 } from "../questions.js";
-import { ReviewFiles } from "../review.js";
+import { REVIEW_SCHEME, ReviewFiles } from "../review.js";
 import { actionsTitle } from "../rows.js";
 import { editedPart, editFrame, noLinks, oneLine, toLf } from "../text.js";
 import { saveBoxWording } from "../wording.js";
@@ -95,6 +95,10 @@ export class ReviewCommands {
 
   /** An action from a review document: its unsaved edits first, so a decision uses what the user sees. */
   async reviewRun(uri: string, command: string, args: unknown[] = []): Promise<void> {
+    // More… only opens a menu: the buffer stays as it is until an action is chosen, which then
+    // saves (usability review v0.25.0: opening and cancelling the menu had saved the draft, and an
+    // edit outside the changes kept the menu from opening at all).
+    if (command === "stet.changeActions") return this.changeActions(args[0], uri);
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
     if (doc?.isDirty && !(await doc.save())) return; // the save failed (and said why)
     await vscode.commands.executeCommand(command, ...args);
@@ -116,6 +120,11 @@ export class ReviewCommands {
   async accept(arg: unknown, all?: unknown): Promise<void> {
     const many = this.selectedMany(arg, all);
     if (many) return this.acceptMany(many.project, many.items, fromPanel(arg));
+    // From the palette in a review or a change's editor: its unsaved wording first, as its ✓ Accept does.
+    if (commandTarget(arg).kind === "none") {
+      const doc = vscode.window.activeTextEditor?.document;
+      if (doc?.isDirty && (doc.uri.scheme === REVIEW_SCHEME || doc.uri.scheme === EDIT_SCHEME) && !(await doc.save())) return;
+    }
     const t = await this.ext.targetItem(arg);
     if (!t) return;
     const { project: p, item } = t;
@@ -231,7 +240,8 @@ export class ReviewCommands {
   }
 
   /** More…: every action on a change, the same list as in its hover and under Ctrl+. in the editor. */
-  async changeActions(arg: unknown): Promise<void> {
+  /** Every action on a change, in a menu; `via`: the review document it was opened from, whose edits the chosen action saves first. */
+  async changeActions(arg: unknown, via?: string): Promise<void> {
     const t = await this.ext.targetItem(arg);
     if (!t) return;
     const { project: p, item } = t;
@@ -255,7 +265,9 @@ export class ReviewCommands {
       placeHolder: "What to do with this change",
       matchOnDetail: true,
     });
-    if (pick?.action) await vscode.commands.executeCommand(pick.action.command, ...pick.action.args);
+    if (!pick?.action) return;
+    if (via) await this.reviewRun(via, pick.action.command, pick.action.args);
+    else await vscode.commands.executeCommand(pick.action.command, ...pick.action.args);
   }
 
   /** What an item must be decided with: "the linked group" or "part 2 “Section 3”". */

@@ -5,7 +5,7 @@ import { doctor } from "@stet/core";
 import { describe, expect, it } from "vitest";
 import { edit, git, outsideDir, PAPER, read, renamed, setup, write } from "../../core/test/helpers.js";
 import { COMMANDS } from "../src/commands.js";
-import { EXIT, help, main } from "../src/main.js";
+import { commandHelp, EXIT, help, main } from "../src/main.js";
 import { GLOBAL_OPTIONS, OPTIONS } from "../src/options.js";
 import { VERSION } from "../src/version.js";
 
@@ -40,7 +40,7 @@ describe("the command table (code quality report 6a517ae, refactoring 5)", () =>
     const { repo } = await setup({ "main.tex": PAPER });
     const commit = await stet(repo, "review", "--commit");
     expect(commit.code).toBe(EXIT.usage);
-    expect(commit.err).toBe("error: `stet review` has no option --commit. Run `stet --help`.");
+    expect(commit.err).toBe("error: `stet review` has no option --commit. Run `stet review --help`.");
     expect((await stet(repo, "status", "-t", "x")).err).toContain("`stet status` has no option --title");
     expect((await stet(repo, "--nope")).code).toBe(EXIT.usage);
     const unknown = await stet(repo, "frobnicate");
@@ -64,6 +64,45 @@ describe("the command table (code quality report 6a517ae, refactoring 5)", () =>
     expect(refused.code).toBe(EXIT.error);
     expect(refused.err).toContain("is for the reviewer, and this is an agent's workspace");
     expect((await stet(worktree, "agent", "list")).code).toBe(0);
+  });
+});
+
+describe("help for one command, and its mistakes (usability review v0.25.0)", () => {
+  it("`stet accept --help` and `stet help accept` show accept's synopsis and options, not the index", async () => {
+    const { repo } = await setup({ "main.tex": PAPER });
+    const accept = COMMANDS.find((c) => c.name === "accept")!;
+    for (const argv of [
+      ["accept", "--help"],
+      ["help", "accept"],
+      ["accept", "-h"],
+    ]) {
+      const r = await stet(repo, ...argv);
+      expect(r.code).toBe(0);
+      expect(r.out).toBe(commandHelp(accept));
+    }
+    expect(commandHelp(accept)).toMatch(/^stet accept/);
+    expect(commandHelp(accept)).toContain("--no-commit");
+    expect(commandHelp(accept)).not.toContain("stet profile");
+    expect((await stet(repo, "--help")).out).toBe(help());
+  });
+
+  it("a mistyped option names the command's help, and the option meant", async () => {
+    const { repo } = await setup({ "main.tex": PAPER });
+    const r = await stet(repo, "accept", "1.1", "--no-commmit");
+    expect(r.code).toBe(EXIT.usage);
+    expect(r.err).toContain("Did you mean --no-commit?");
+    expect(r.err).toContain("Run `stet accept --help`.");
+    expect((await stet(repo, "accept", "1.1", "--zzzzzz")).err).not.toContain("Did you mean");
+  });
+
+  it("`stet preview` refuses an option its mode doesn't take, rather than ignoring it", async () => {
+    const { repo } = await setup({ "main.tex": PAPER });
+    const status = await stet(repo, "preview", "status", "--page", "2");
+    expect(status.code).toBe(EXIT.usage);
+    expect(status.err).toContain("`stet preview status` takes no --page");
+    expect((await stet(repo, "preview", "setup", "--page", "1")).err).toContain("`stet preview setup` takes no --page");
+    expect((await stet(repo, "preview", "all", "--extras")).err).toContain("`stet preview all` takes no --extras");
+    expect((await stet(repo, "preview", "1.1", "--before")).err).toContain("--before is for a whole page");
   });
 });
 

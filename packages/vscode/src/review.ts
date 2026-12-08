@@ -237,6 +237,11 @@ export class ReviewFiles implements vscode.FileSystemProvider, vscode.CodeLensPr
     return out;
   }
 
+  /** The changes at `pos` in a review document, for a command run from the palette there. */
+  itemsAt(doc: vscode.TextDocument, pos: vscode.Position): { project: Project; item: Item }[] {
+    return this.changesAt(doc, pos).map(({ c, item }) => ({ project: c.project, item }));
+  }
+
   provideHover(doc: vscode.TextDocument, pos: vscode.Position): vscode.Hover | undefined {
     const hits = this.changesAt(doc, pos);
     const md = hits.flatMap(({ c, item }) => this.host.hover(c.project, item, viaReview(doc.uri)) ?? []);

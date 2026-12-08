@@ -1,5 +1,6 @@
 /** Moving between changes, and which change a command acts on. */
 import { describe, expect, it } from "vitest";
+import { diffSides } from "../src/commands/navigation.js";
 import { CANCELLED, chooseTarget, commandTarget, documentOrder, fromPanel, isCancelled, nextItemIndex } from "../src/model.js";
 import { changesAt } from "../src/text.js";
 
@@ -85,5 +86,16 @@ describe("what a command is given (code quality report 6a517ae, command argument
     expect(commandTarget("history")).toEqual({ kind: "view", view: "history" });
     expect(commandTarget("12.3")).toEqual({ kind: "id", id: "12.3" });
     for (const nothing of [undefined, null, 3, {}, { scheme: "file", path: "/p/main.tex" }]) expect(commandTarget(nothing)).toEqual({ kind: "none" });
+  });
+});
+
+describe("a change's plain diff names its sides (usability review v0.25.0)", () => {
+  it("as the stored comparison and the decision, not current ↔ proposed for all", () => {
+    expect(diffSides({ status: "pending", kind: "modify" })).toBe("current ↔ proposed");
+    expect(diffSides({ status: "pending", kind: "add-file" })).toBe("before ↔ proposed");
+    expect(diffSides({ status: "accepted", kind: "modify" })).toBe("before ↔ accepted");
+    expect(diffSides({ status: "rejected", kind: "modify" })).toBe("before ↔ rejected proposal");
+    expect(diffSides({ status: "withdrawn", kind: "modify" })).toBe("before ↔ proposed, withdrawn");
+    expect(diffSides({ status: "stale", kind: "modify" })).toBe("before ↔ proposed, out of date");
   });
 });

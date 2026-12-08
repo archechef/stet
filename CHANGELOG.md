@@ -7,6 +7,18 @@ The preview of all changes, easier to move around in:
 - **After and Before show the same place.** Switching shows the other version at the text you were looking at, on whichever page it is there. Before stayed on the page last shown in it, often the title page. Stet pairs the words both versions share when it builds the preview (previews of all changes built before are built again).
 - **A tidier bar:** the changes on one row (the list with ↑ and ↓, Show in editor, This change alone), the page on the next (After and Before, the page, zoom). The keys are behind **?**.
 
+Fixes from the usability review of 0.25.0:
+- **Accept from the Command Palette accepted the wrong change** in a change's editable diff: the one selected in the Review list, not the one the cursor was in (and nothing with the list hidden). Commands from the palette now act on the change at the cursor in a review or a change's editor, with its unsaved wording; with the cursor in none, Stet says how to pick one.
+- **More… in an editable diff saved your wording just to open its menu**, and didn't open at all after an edit outside the changes. It now opens without saving; the action you choose saves first, as the other buttons do.
+- **`stet agent new --kind other` gave Claude's steps**, and promised Stet tools such an agent doesn't get. It now says where the agent's instructions are and how it submits (`stet submit`, `stet feedback`); Codex gets Codex's steps. VS Code's message for an "other" agent says the same. The README's quick-start names `--kind`.
+- **Command help:** `stet accept --help` (or `stet help accept`) shows that command's synopsis and options, not the whole index, and a wrong option points there, with the option you likely meant (`--no-commmit`: did you mean `--no-commit`?). `stet preview status --page 2` printed the status and ignored the page: each preview mode now refuses options it doesn't take.
+- **The page box in the preview of all changes** went to page 2 for `2abc` and quietly put back `banana` or a page past the end. Anything but a page of the document now stays, selected, with the pages there are, until you correct it or press Escape. `G` goes to the box from the bar's buttons too, and **?** says which keys need the page selected.
+- **Setup:** with LaTeX and Typst files in a folder without commits, Escape at "which language?" left the first commit made and Stet not set up. The language is now asked before anything is committed. Escape at **Which project?** (New agent workspace, with several projects) said "Set up Stet for this project first"; it now just closes.
+- **The folder button's tooltip** said it copies the path; it opens a menu, where **Copy folder path** is one choice. The tooltip says so.
+- **History:** a decided change's diff was titled *current ↔ proposed*. It says what its sides are: *before ↔ accepted*, *before ↔ rejected proposal*, …
+- **Proposed text in green** announced "now green" and ticked itself while the workspace's settings kept another colour. Stet now checks the colour in effect, says which settings set it before changing yours, and the tick shows what applies.
+- The README and the VS Code guide name Markdown among the project types throughout.
+
 - **Typst: Stet asks again about hidden proposals.** Tinymist turns VS Code's inline hints off in Typst files, which hides proposed text when word wrap is on. Stet offers to turn them back on, but versions up to 0.24.0 noted the question as answered as soon as it appeared, and 0.25.0 read that as **Leave it**: proposals stayed hidden without a word. Only **Leave it** is remembered now, and the old notes are ignored, so you are asked once more.
 
 ## 0.25.0 — 2026-12-08

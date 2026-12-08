@@ -61,7 +61,7 @@ export class PreviewCommands {
 
   /** Build the preview image: downloads packages, so only on the user's click. */
   async setupPreview(p?: Project): Promise<void> {
-    p ??= await this.ext.setupWizard.pickProject();
+    p ??= (await this.ext.setupWizard.pickProject()) ?? undefined;
     if (!p) return;
     const project = p;
     // Said at once, without a progress note about downloads.

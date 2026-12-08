@@ -3,7 +3,7 @@
  * to `dist/preview.js` for the browser and type-checked with the DOM's types
  * (`tsconfig.webview.json`). The page gives it its pages as JSON in `#stet-pages`.
  */
-import { changeKey, documentNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
+import { barKey, changeKey, documentNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
@@ -403,19 +403,39 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   };
   prev.onclick = () => turn(shown[side] - 1);
   next.onclick = () => turn(shown[side] + 1);
-  // A page by its number: typed, then Enter (or leaving the box).
-  pageIn.addEventListener("change", () => {
-    const n = pageTyped(pageIn.value, count(side));
-    if (n === null || n === shown[side]) pageIn.value = String(shown[side]);
-    else turn(n);
-  });
+  // A page by its number: typed, then Enter (or leaving the box). A wrong entry stays, selected,
+  // with what is wrong, until it is corrected or Escape puts the page back.
+  const pageErr = byId("pageerr");
+  const pageError = (msg: string) => {
+    if (pageErr) {
+      pageErr.textContent = msg;
+      pageErr.hidden = !msg;
+    }
+    if (msg) pageIn.setAttribute("aria-invalid", "true");
+    else pageIn.removeAttribute("aria-invalid");
+  };
+  /** Go to the typed page; false if the entry is no page (it is then selected, with the error shown). */
+  const goTyped = (): boolean => {
+    const r = pageTyped(pageIn.value, count(side));
+    if ("error" in r) {
+      pageError(r.error);
+      pageIn.select();
+      return false;
+    }
+    pageError("");
+    if (r.page === shown[side]) pageIn.value = String(shown[side]);
+    else turn(r.page);
+    return true;
+  };
+  pageIn.addEventListener("change", () => void goTyped());
+  pageIn.addEventListener("input", () => pageError(""));
   pageIn.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
-      pageIn.dispatchEvent(new Event("change"));
-      frame.focus();
+      if (goTyped()) frame.focus();
       e.preventDefault();
     } else if (e.key === "Escape") {
       pageIn.value = String(shown[side]);
+      pageError("");
       frame.focus();
       e.preventDefault();
     }
@@ -436,6 +456,15 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
       help.setAttribute("aria-expanded", String(!keys.hidden));
       size();
     };
+  // G from the bar's buttons too (the page handles its own keys).
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!t || frame.contains(t) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (barKey(e.key, t.tagName)) {
+      pageIn.focus();
+      e.preventDefault();
+    }
+  });
   frame.addEventListener("keydown", (e) => {
     const c = changeKey(e.key);
     if (c) {
@@ -444,7 +473,7 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
       e.preventDefault();
       return;
     }
-    if (e.key === "g" || e.key === "G") {
+    if (barKey(e.key, "DIV")) {
       pageIn.focus();
       e.preventDefault();
       return;

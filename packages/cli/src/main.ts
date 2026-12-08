@@ -39,6 +39,39 @@ export function help(): string {
   ].join("\n\n");
 }
 
+/**
+ * `stet <command> --help`: that command's synopsis and options, not the whole index (usability
+ * review v0.25.0: `stet accept --help` began with the profile commands).
+ */
+export function commandHelp(command: Command): string {
+  const opts = command.options.map((o) => {
+    const d = OPTIONS[o];
+    return `--${o}${"short" in d ? ` (-${d.short})` : ""}${d.type === "string" ? " <value>" : ""}`;
+  });
+  return [
+    ...command.usage,
+    ...(opts.length ? ["", `Options: ${opts.join(", ")}`] : []),
+    "",
+    "Global: --json for machine-readable output, --help. All commands: stet --help.",
+  ].join("\n");
+}
+
+/** How far apart two words are (edits), for "did you mean". */
+function distance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length]![b.length]!;
+}
+
+/** The option of `command` a mistyped one was likely meant to be. */
+function meant(command: Command | undefined, typed: string): string | undefined {
+  const names = [...(command?.options ?? []), ...GLOBAL_OPTIONS];
+  const best = names.map((n) => ({ n, d: distance(typed, n) })).sort((x, y) => x.d - y.d)[0];
+  return best && best.d <= Math.max(1, Math.floor(typed.length / 4)) ? best.n : undefined;
+}
+
 /** The options `command` takes (and the global ones). A wrong option is a usage error, not a stack trace. */
 function parseFor(command: Command | undefined, argv: string[]): { opt: Opts; args: string[] } {
   const names = new Set<OptionName>([...GLOBAL_OPTIONS, ...(command?.options ?? [])]);
@@ -48,14 +81,17 @@ function parseFor(command: Command | undefined, argv: string[]): { opt: Opts; ar
     return { opt: values as Opts, args: positionals.slice(1) };
   } catch (e: any) {
     if (!String(e?.code).startsWith("ERR_PARSE_ARGS")) throw e;
+    // The command's own help, where there is a command (a flag error pointed to the global help).
+    const see = command ? `Run \`stet ${command.name} --help\`.` : "Run `stet --help`.";
     // An option of another command: say so, rather than that it doesn't exist.
     const other = /^Unknown option '--?([\w-]+)'/.exec(String(e.message))?.[1];
     const flag = other && Object.entries(OPTIONS).find(([k, o]) => k === other || ("short" in o && o.short === other));
-    if (flag) throw usageError(`\`stet${command ? ` ${command.name}` : ""}\` has no option --${flag[0]}. Run \`stet --help\`.`);
+    if (flag) throw usageError(`\`stet${command ? ` ${command.name}` : ""}\` has no option --${flag[0]}. ${see}`);
+    const guess = other && meant(command, other);
     const msg = String(e.message)
       .split("\n")[0]!
       .replace(/\. To specify a positional argument.*$/, "");
-    throw usageError(`${msg}. Run \`stet --help\`.`);
+    throw usageError(`${msg}.${guess ? ` Did you mean --${guess}?` : ""} ${see}`);
   }
 }
 
@@ -77,7 +113,9 @@ export async function main(argv: string[], io: Partial<Io> = {}): Promise<number
     }
     if (!name || first.values.help === true || name === "help") {
       if (!name) parseFor(undefined, argv); // `stet --nope` is a mistake, not a request for help
-      print(help());
+      // `stet accept --help`, `stet help accept`: that command's help.
+      const of = COMMANDS.find((c) => c.name === (name === "help" ? first.positionals[1] : name));
+      print(of ? commandHelp(of) : help());
       return 0;
     }
     const command = COMMANDS.find((c) => c.name === name);
@@ -93,8 +131,8 @@ export async function main(argv: string[], io: Partial<Io> = {}): Promise<number
     if (command.maxArgs !== undefined && args.length > command.maxArgs)
       throw usageError(
         command.maxArgs === 0
-          ? `\`stet ${name}\` takes no operands (got ${args.map((a) => `'${a}'`).join(" ")}). Run \`stet --help\`.`
-          : `\`stet ${name}\` takes at most ${command.maxArgs} (got ${args.length}). Run \`stet --help\`.`,
+          ? `\`stet ${name}\` takes no operands (got ${args.map((a) => `'${a}'`).join(" ")}). Run \`stet ${name} --help\`.`
+          : `\`stet ${name}\` takes at most ${command.maxArgs} (got ${args.length}). Run \`stet ${name} --help\`.`,
       );
     let stet: Stet | undefined;
     if (command.project) {

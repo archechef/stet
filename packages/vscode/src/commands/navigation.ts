@@ -90,7 +90,7 @@ export class Navigation {
     }
     const key = projectQuery(p.mainPath);
     const mk = (side: string) => vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${item.file}`, query: `${key}&id=${item.id}&side=${side}` });
-    await vscode.commands.executeCommand("vscode.diff", mk("before"), mk("after"), `${item.id} ${item.file}${inProject(p)} (current ↔ proposed)`, {
+    await vscode.commands.executeCommand("vscode.diff", mk("before"), mk("after"), `${item.id} ${item.file}${inProject(p)} (${diffSides(item)})`, {
       preview: true,
       preserveFocus,
       viewColumn: this.columnFor(mk("after")),
@@ -157,4 +157,17 @@ export function binarySide(item: Pick<Item, "file" | "oldBlob" | "newBlob" | "sh
   const how = !item.oldBlob ? "added" : !item.newBlob ? "deleted" : "replaced";
   if (!blob) return `(binary file ${item.file}: ${after ? "deleted" : "not there before"})`;
   return `(binary file ${item.file}, ${how}: ${after ? "proposed" : "current"} version ${blob.slice(0, 12)})`;
+}
+
+/**
+ * What the two sides of a change's plain diff are (`diffSide`): your current file and the proposal
+ * for a pending change of text; for a decided one, its old text and what was decided, as stored.
+ * Every one said "current ↔ proposed", though an accepted change's left side isn't the file now
+ * (usability review v0.25.0).
+ */
+export function diffSides(item: Pick<Item, "status" | "kind">): string {
+  if (isLiveItem(item)) return item.kind === "modify" ? "current ↔ proposed" : "before ↔ proposed";
+  if (item.status === "accepted") return "before ↔ accepted";
+  if (item.status === "rejected") return "before ↔ rejected proposal";
+  return `before ↔ proposed, ${item.status === "withdrawn" ? "withdrawn" : item.status === "superseded" ? "replaced by a newer proposal" : "out of date"}`;
 }

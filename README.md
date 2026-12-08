@@ -63,7 +63,7 @@ Install it in VS Code: Extensions view → `…` → *Install from VSIX…*. Cow
 
 1. Open your LaTeX, Typst, Lean or Markdown project folder in VS Code. Click the **Stet** icon in the strip of icons at the left edge, then **Set up project**.
 2. Click **New agent workspace**, pick Claude or Codex, and open the workspace folder in that agent.
-3. Ask the agent to improve the paper. Its suggestions appear in the Stet panel (the list at the left) and in your `.tex` files themselves. Keys: `a` accept, `r` reject, `e` edit, `v` revise, `c` comment, `j`/`k` next/previous.
+3. Ask the agent to improve the paper. Its suggestions appear in the Stet panel (the list at the left) and in your files themselves (`.tex`, `.typ`, `.lean` or `.md`). Keys: `a` accept, `r` reject, `e` edit, `v` revise, `c` comment, `j`/`k` next/previous.
 4. Click **Finish review** to save everything you accepted as one git commit.
 
 → [VS Code user manual](docs/vscode.md)
@@ -76,7 +76,8 @@ In your LaTeX, Typst, Lean or Markdown project (a git repository with at least o
 
 ```bash
 stet init                             # set up Stet (and git hooks)
-stet agent new claude-1               # prints the agent's workspace folder: open it in your agent
+stet agent new claude-1 --kind claude-code   # or --kind codex; any other agent: --kind other
+                                      # prints the workspace folder and how to start the agent there
 stet review                           # what the agent proposed
 stet accept 2.1 2.2                   # round 2, changes 1 and 2; or a whole group: stet accept G1
 stet reject 2.3 -m "keep the original formula"

@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { PreviewPanel } from "../src/preview.js";
 import { documentPage } from "../src/previewPage.js";
 import type { Project } from "../src/project.js";
-import { changeKey, documentNote, pageTyped, syncedSpot, viewerKey } from "../src/webview/keys.js";
+import { barKey, changeKey, documentNote, pageTyped, syncedSpot, viewerKey } from "../src/webview/keys.js";
 import { fake } from "./fake-vscode.js";
 
 beforeEach(() => fake.reset());
@@ -115,14 +115,39 @@ describe("going between pages and versions of the whole document (feedback on th
   });
 
   it("goes straight to a page: typed, Home and End", () => {
-    expect(pageTyped("17", 40)).toBe(17);
-    expect(pageTyped(" 99 ", 40)).toBe(40);
-    expect(pageTyped("0", 40)).toBe(1);
-    expect(pageTyped("x", 40)).toBeNull();
+    expect(pageTyped("17", 40)).toEqual({ page: 17 });
+    expect(pageTyped(" 40 ", 40)).toEqual({ page: 40 });
     const at = { side: "after" as const, shown: { after: 5, before: 4 }, count: 40, hasBefore: true };
     expect(viewerKey("Home", at)).toEqual({ side: "after", page: 1 });
     expect(viewerKey("End", at)).toEqual({ side: "after", page: 40 });
     expect(viewerKey("End", { ...at, shown: { after: 40, before: 4 } })).toBeNull();
+  });
+});
+
+describe("the page box and G (usability review v0.25.0)", () => {
+  it("takes only a page number in range, and says what is wrong with anything else", () => {
+    // Mixed text went to page 2; a word or a page past the end was put back without a word.
+    expect(pageTyped("2abc", 2)).toEqual({ error: "Type a page number from 1 to 2." });
+    expect(pageTyped("banana", 40)).toEqual({ error: "Type a page number from 1 to 40." });
+    expect(pageTyped("99", 40)).toEqual({ error: "Type a page number from 1 to 40." });
+    expect(pageTyped("0", 40)).toEqual({ error: "Type a page number from 1 to 40." });
+    expect(pageTyped("1.5", 40)).toHaveProperty("error");
+    expect(pageTyped("3", 1)).toEqual({ error: "There is only page 1." });
+    expect(pageTyped("2", 2)).toEqual({ page: 2 });
+  });
+
+  it("G goes to the page box from the bar's buttons as from the page, not while typing or choosing", () => {
+    expect(barKey("G", "BUTTON")).toBe("page");
+    expect(barKey("g", "DIV")).toBe("page");
+    expect(barKey("g", "INPUT")).toBeNull();
+    expect(barKey("g", "select")).toBeNull();
+    expect(barKey("n", "BUTTON")).toBeNull();
+  });
+
+  it("says where the keys work, and has a place for what is wrong with a page typed", () => {
+    const h = page(READY);
+    expect(h).toMatch(/<p id="keys"[^>]*hidden>With the page selected \(click it\):.*G \(also from the bar\): type a page number/);
+    expect(h).toMatch(/<span id="pageerr" class="warn" role="alert" hidden>/);
   });
 });
 

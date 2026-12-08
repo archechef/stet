@@ -69,7 +69,7 @@ Run these in your LaTeX, Typst, Lean or Markdown project, which must be a git re
 
 | Command | What it does |
 |---|---|
-| `stet agent new <name> [--kind claude-code\|codex\|other] [--path <dir>]` | Creates a workspace folder and prints its path; the default is `<project>.stet/<name>`. Open that folder in the Claude desktop app, Claude Code or Codex. |
+| `stet agent new <name> [--kind claude-code\|codex\|other] [--path <dir>]` | Creates a workspace folder and prints its path (the default is `<project>.stet/<name>`) and how to start the agent there. Open that folder in the Claude desktop app or Claude Code (`--kind claude-code`) or Codex (`--kind codex`). Any other agent (`--kind other`, the default) reads its instructions in the folder's `AGENTS.override.md` and works with `stet submit` and `stet feedback`. |
 | `stet agent list` | Lists all agents with their state and folder. |
 | `stet agent refresh <name>` | Rewrites the agent's instructions, tool configuration and guardrails, e.g. after a Stet update. If the `stet` recorded for agents is gone (a new version saved under another file name), it records the one you run and rewrites every agent's workspace. |
 | `stet agent archive <name> [--remove [--force]]` | Retires an agent: its pending changes are withdrawn. `--remove` also deletes the folder and branch; it refuses while the agent has changes it did not submit, unless you add `--force`. The agent is told on its next action. |

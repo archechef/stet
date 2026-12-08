@@ -312,11 +312,23 @@ export class Stet {
     const stet = await Stet.open(dir, loc).catch(() => null);
     const cfg = stet ? await stet.config() : defaultConfig("main");
     const tracked = ((await loc.repo.tryRun(["ls-files", "-z"])) ?? "").split("\0").filter(Boolean);
+    return { setUp: !!stet, ...(await Stet.languagesOf(tracked, cfg)), located: loc };
+  }
+
+  /**
+   * The document languages of `paths` (files of a folder), most files first, as `inspectSetup`
+   * counts them: for a folder with no commit yet, so setup can ask the language before it commits
+   * (usability review v0.25.0: Escape there left the commit made and Stet not set up).
+   */
+  static async languagesOf(
+    paths: string[],
+    cfg: StetConfig = defaultConfig("main"),
+  ): Promise<{ languages: [id: string, files: number][]; names: Record<string, string>; fromLibrary: string[] }> {
     const library = await libraryLanguages(cfg);
-    const counts = { ...languageCounts(tracked, cfg.files, cfg), ...libraryCounts(tracked, library) };
+    const counts = { ...languageCounts(paths, cfg.files, cfg), ...libraryCounts(paths, library) };
     const languages = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     const names = Object.fromEntries([...documentLanguages(cfg), ...library].map((p) => [p.id, p.name]));
-    return { setUp: !!stet, languages, names, fromLibrary: library.map((e) => e.id).filter((id) => id in counts), located: loc };
+    return { languages, names, fromLibrary: library.map((e) => e.id).filter((id) => id in counts) };
   }
 
   /** Edits to tracked files not committed yet: agents start from the last commit and don't see them. */

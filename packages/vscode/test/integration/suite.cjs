@@ -458,6 +458,18 @@ exports.run = async function run() {
           diffAfter.getText().includes("the task of reviewing"),
           diffAfter.getText().slice(0, 100),
         );
+        // Its tab names the sides as stored: the old text and the accepted one, not "current ↔ proposed".
+        await vscode.commands.executeCommand("stet.showDiff", { path: fx.repo, id: decided });
+        const label = await until(
+          "the decided change's diff",
+          async () => {
+            const t = vscode.window.tabGroups.activeTabGroup.activeTab;
+            return t && t.input instanceof vscode.TabInputTextDiff && t.label.startsWith(`${decided} `) ? t.label : null;
+          },
+          10000,
+        ).catch(() => "");
+        check("an accepted change's diff is titled before ↔ accepted", label.includes("(before ↔ accepted)"), label);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
       },
     ],
     [
@@ -868,7 +880,80 @@ exports.run = async function run() {
               acc && back && readFileSync(join(fx.repo, target.file), "utf8") === before,
               JSON.stringify({ acc, back, status: itemOf(target.id).status }),
             );
-          } else skip("a palette command acts on the change at the cursor", "no pending change left");
+
+            // In a change's editable diff, the palette's Accept acts on the change at the cursor, not
+            // on the panel's selection (usability review v0.25.0, P1: it accepted the selected one).
+            const others = () => fx.items.map(itemOf).filter((i) => i.id !== target.id && i.status === "pending");
+            if (others().length) {
+              await vscode.commands.executeCommand("stet.review.focus");
+              for (let n = 0; n < 4; n++) {
+                await vscode.commands.executeCommand("stet.next");
+                await sleep(300);
+                const e = vscode.window.activeTextEditor;
+                const sel = e ? e.document.getText(e.selection) : "";
+                if (e && !(e.document.uri.path.endsWith(target.file) && target.oldText.includes(sel))) break;
+              }
+              const pendingBefore = others().map((i) => i.id);
+              await vscode.commands.executeCommand("stet.showDiff", { path: fx.repo, id: target.id });
+              const rdoc = await until(
+                "the change's review",
+                async () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "stet-review" && d.uri.query.includes(`ids=${target.id}`)) || null,
+                10000,
+              ).catch(() => null);
+              const red = rdoc && (await vscode.window.showTextDocument(rdoc));
+              const at = rdoc ? rdoc.getText().indexOf(target.newText.trim()) : -1;
+              if (red && at >= 0) {
+                red.selection = new vscode.Selection(rdoc.positionAt(at + 1), rdoc.positionAt(at + 1));
+                await sleep(300);
+                // More… with an unsaved edit, then Escape: nothing saved, the edit still there (P2).
+                const draftBefore = itemOf(target.id).draft;
+                const ins = new vscode.WorkspaceEdit();
+                ins.insert(rdoc.uri, rdoc.positionAt(at + 1), "Z");
+                await vscode.workspace.applyEdit(ins);
+                const more = ((await vscode.commands.executeCommand("vscode.executeCodeLensProvider", rdoc.uri)) || []).find(
+                  (l) => l.command?.title === "$(ellipsis) More…",
+                );
+                const menu = more ? vscode.commands.executeCommand(more.command.command, ...more.command.arguments) : Promise.resolve();
+                await sleep(800);
+                await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+                await menu;
+                check(
+                  "opening and cancelling More… in a review leaves its unsaved edit unsaved",
+                  !!more && rdoc.isDirty && rdoc.getText().includes("Z") && itemOf(target.id).draft === draftBefore,
+                  JSON.stringify({ more: !!more, dirty: rdoc.isDirty, draft: itemOf(target.id).draft }),
+                );
+                await vscode.window.showTextDocument(rdoc);
+                await vscode.commands.executeCommand("workbench.action.files.revert");
+                red.selection = new vscode.Selection(rdoc.positionAt(at + 1), rdoc.positionAt(at + 1));
+                await sleep(300);
+                await vscode.commands.executeCommand("stet.accept");
+                const done = await until("accepted from the palette", async () => (itemOf(target.id).status === "accepted" ? true : null), 10000).catch(
+                  () => false,
+                );
+                const stillPending = pendingBefore.filter((id) => itemOf(id).status === "pending");
+                check(
+                  "in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection",
+                  done && stillPending.length === pendingBefore.length,
+                  JSON.stringify({ target: target.id, status: itemOf(target.id).status, pendingBefore, stillPending }),
+                );
+                if (done) {
+                  await vscode.commands.executeCommand(uKey.command);
+                  await until("undone", async () => (itemOf(target.id).status === "pending" ? true : null), 10000).catch(() => false);
+                }
+              } else {
+                skip("opening and cancelling More… in a review leaves its unsaved edit unsaved", "no review of the change");
+                skip("in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection", "no review of the change");
+              }
+              await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+            } else {
+              skip("opening and cancelling More… in a review leaves its unsaved edit unsaved", "one pending change left");
+              skip("in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection", "one pending change left");
+            }
+          } else {
+            skip("a palette command acts on the change at the cursor", "no pending change left");
+            skip("opening and cancelling More… in a review leaves its unsaved edit unsaved", "no pending change left");
+            skip("in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection", "no pending change left");
+          }
 
           // Filters: j moves only through the changes shown.
           const pendingIn = (f) => fx.items.map(itemOf).filter((i) => i.status === "pending" && i.file === f);

@@ -243,6 +243,9 @@ describe("rowView (code quality report 6a517ae, long functions)", () => {
       expand: "none",
     });
     expect(row.tooltip).toContain("give it a task");
+    // The folder button opens a menu; copying is a choice in it (usability review v0.25.0).
+    expect(row.tooltip).toContain("offers *Copy folder path*");
+    expect(row.tooltip).not.toContain("copies the path");
   });
 
   it("a change Stet can't find warns in its icon, tooltip and spoken text", () => {

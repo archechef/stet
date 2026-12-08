@@ -4,6 +4,9 @@
  * import `fake` from here to set settings and read what was shown.
  */
 
+import { readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+
 export const fake = {
   /** Settings by section and key ("editor" → "accessibilitySupport"). */
   settings: new Map<string, unknown>(),
@@ -14,6 +17,10 @@ export const fake = {
   errors: [] as string[],
   /** What the next quick picks answer (undefined: dismissed). */
   quickPicks: [] as unknown[],
+  /** The titles of the quick picks shown. */
+  quickPickTitles: [] as string[],
+  /** What the next warnings answer (a button's text; undefined: dismissed). */
+  warningAnswers: [] as unknown[],
   /** Context keys set with `setContext`. */
   context: new Map<string, unknown>(),
   /** `workspace.textDocuments`. */
@@ -28,6 +35,8 @@ export const fake = {
     this.warnings.length = 0;
     this.errors.length = 0;
     this.quickPicks.length = 0;
+    this.quickPickTitles.length = 0;
+    this.warningAnswers.length = 0;
     this.context.clear();
     this.documents.length = 0;
   },
@@ -104,8 +113,30 @@ export class Uri {
 
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 };
 
+/** A glob under a folder: `findFiles` lists every file under the folder (but .git's). */
+export class RelativePattern {
+  constructor(
+    readonly base: { uri: Uri } | Uri,
+    readonly pattern: string,
+  ) {}
+}
+
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.name === ".git" ? [] : e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)],
+  );
+}
+
 export const workspace = {
   workspaceFolders: undefined as unknown[] | undefined,
+  async findFiles(p: RelativePattern) {
+    const base = "uri" in p.base ? p.base.uri : p.base;
+    return filesUnder(base.fsPath).map((f) => Uri.file(f));
+  },
+  asRelativePath(u: Uri) {
+    const folder = (this.workspaceFolders as { uri: Uri }[] | undefined)?.find((f) => u.fsPath.startsWith(f.uri.fsPath + "/"));
+    return folder ? relative(folder.uri.fsPath, u.fsPath) : u.fsPath;
+  },
   get textDocuments() {
     return fake.documents;
   },
@@ -133,13 +164,14 @@ export const window = {
   },
   async showWarningMessage(text: string) {
     fake.warnings.push(text);
-    return undefined;
+    return fake.warningAnswers.shift();
   },
   async showErrorMessage(text: string) {
     fake.errors.push(text);
     return undefined;
   },
-  async showQuickPick() {
+  async showQuickPick(_items: unknown, options?: { title?: string }) {
+    fake.quickPickTitles.push(options?.title ?? "");
     return fake.quickPicks.shift();
   },
   async withProgress<T>(_options: unknown, fn: () => Promise<T>) {

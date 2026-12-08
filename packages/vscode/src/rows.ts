@@ -313,7 +313,7 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
       const tooltip =
         `**${esc(a.id)}** (${a.kind})\n\nWorkspace: ${esc(a.worktree)}` +
         (fresh
-          ? `\n\nOpen this folder in ${a.kind === "codex" ? "Codex" : a.kind === "claude-code" ? "the Claude desktop app (Code tab) or Claude Code" : "your agent"} and give it a task: its proposals appear here. *Open agent workspace…* (the folder button on the row) copies the path.`
+          ? `\n\nOpen this folder in ${a.kind === "codex" ? "Codex" : a.kind === "claude-code" ? "the Claude desktop app (Code tab) or Claude Code" : "your agent"} and give it a task: its proposals appear here. *Open agent workspace…* (the folder button on the row) offers *Copy folder path*, among other ways to open it.`
           : "") +
         (behind ? "\n\nThe agent works on an older version of your text; it catches up the next time it syncs with your text." : "") +
         (a.state === "active"

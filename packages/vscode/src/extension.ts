@@ -183,7 +183,7 @@ export class StetExtension implements Host, vscode.Disposable {
           this.panel.treeChanged.fire(undefined);
           this.panel.historyChanged.fire(undefined);
         }
-        if (e.affectsConfiguration("workbench.colorCustomizations")) void this.view.updateHighlightContext();
+        if (e.affectsConfiguration("workbench.colorCustomizations") || e.affectsConfiguration("workbench.colorTheme")) void this.view.updateHighlightContext();
         // Settings that can hide inline proposals: checked again, and a notice may come again.
         if (e.affectsConfiguration("editor.inlayHints") || e.affectsConfiguration("editor.wordWrap") || e.affectsConfiguration("stet.newTextStyle")) {
           this.inlineAsked.clear();
@@ -603,28 +603,63 @@ export class StetExtension implements Host, vscode.Disposable {
     }
   }
 
-  /** The change under the cursor of the active editor. */
+  /**
+   * The change under the cursor of the active editor. In Stet's own editors (a review's editable
+   * diff, a change's editor) that change or none: falling back to the list's selection there
+   * accepted another change than the one the cursor was in (usability review v0.25.0, P1).
+   */
   private async atCursor(): Promise<El | Cancelled | undefined> {
     const ed = vscode.window.activeTextEditor;
-    const p = ed && this.projectFor(ed.document.uri);
-    if (!ed || !p) return undefined;
+    if (!ed) return undefined;
+    const uri = ed.document.uri;
+    if (uri.scheme === REVIEW_SCHEME || uri.scheme === EDIT_SCHEME) {
+      let hits: { project: Project; item: Item }[] = [];
+      try {
+        if (uri.scheme === REVIEW_SCHEME) hits = this.review.itemsAt(ed.document, ed.selection.active);
+        else {
+          const t = this.edits.target(uri);
+          if (t.item) hits = [{ project: t.project, item: t.item }];
+        }
+      } catch {
+        hits = [];
+      }
+      if (hits.length)
+        return this.whichOne(
+          hits[0]!.project,
+          hits.map((h) => h.item),
+        );
+      void vscode.window.showInformationMessage(
+        "The cursor isn't in a proposed change. Put it in one (its Accept row is above it), or select one in the Stet panel and run the command from there.",
+      );
+      return CANCELLED;
+    }
+    const p = this.projectFor(uri);
+    if (!p) return undefined;
     const located = await this.locator.locate(ed.document);
     const several = changesAt(located, ed.selection.active);
-    if (several.length) {
-      const pick = await vscode.window.showQuickPick(
-        // The full id: the label's number is the change's within its round, so 2.1 showed as "1".
-        several.map((l) => ({
-          label: `${l.item.id}: ${itemLabel(l.item, this.model(p).get).replace(/^\S+\s+/, "")}`,
-          description: l.item.agent,
-          detail: `${l.item.id}: “${oneLine(l.item.oldText, 50)}” → “${oneLine(l.item.newText, 50)}”`,
-          item: l.item,
-        })),
-        { title: "The cursor is in several proposed changes: which one?" },
+    if (several.length)
+      return this.whichOne(
+        p,
+        several.map((l) => l.item),
       );
-      return pick ? { project: p, node: { type: "item", item: pick.item, parent: "" } } : CANCELLED;
-    }
     const hit = changeAt(located, ed.selection.active);
     return hit && { project: p, node: { type: "item", item: hit.item, parent: "" } };
+  }
+
+  /** One of the changes at the cursor: the only one, or the one the user picks (Escape: `CANCELLED`). */
+  private async whichOne(p: Project, items: Item[]): Promise<El | Cancelled> {
+    if (items.length === 1) return { project: p, node: { type: "item", item: items[0]!, parent: "" } };
+    const pick = await vscode.window.showQuickPick(
+      // The full id: the label's number is the change's within its round, so 2.1 showed as "1".
+      items.map((item) => ({
+        label: `${item.id}: ${itemLabel(item, this.model(p).get).replace(/^\S+\s+/, "")}`,
+        description: item.agent,
+        detail: `${item.id}: “${oneLine(item.oldText, 50)}” → “${oneLine(item.newText, 50)}”`,
+        item,
+      })),
+      { title: "The cursor is in several proposed changes: which one?" },
+    );
+    return pick ? { project: p, node: { type: "item", item: pick.item, parent: "" } } : CANCELLED;
   }
 
   /** The project folder, when this window's folder is an agent's workspace of it (and no project is open). */

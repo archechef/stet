@@ -58,6 +58,7 @@ import {
   usageError,
   verifyAgentWorktree,
 } from "@stet/core";
+import { agentHandoff } from "./handoff.js";
 import type { OptionName, Opts } from "./options.js";
 import {
   bold,
@@ -434,16 +435,12 @@ export const COMMANDS: Command[] = [
         const id = need(name, "agent name");
         await upToDateCli(stet, cwd, self);
         const a = await stet.newAgent(id, { kind, ...(opt.path ? { path: opt.path } : {}) });
-        const launch =
-          kind === "codex"
-            ? `  cd "${a.worktree}" && codex\n  (or open the folder in the Codex app/IDE; its .codex/config.toml needs the folder to be trusted)`
-            : `  Claude desktop app: open the folder "${a.worktree}" in the Code tab\n  Claude Code CLI:    cd "${a.worktree}" && claude`;
         return out(
           () =>
             `Created agent ${bold(a.id)} on branch ${a.branch}.\n` +
             `Workspace: ${bold(a.worktree)}\n\n` +
-            `Start the agent in that folder:\n${launch}\n\n` +
-            `It gets its instructions and the Stet tools automatically, from files in that folder.\n` +
+            agentHandoff(kind, a.worktree) +
+            "\n" +
             `Review with \`stet review\`.`,
           a,
         );
@@ -891,6 +888,14 @@ export const COMMANDS: Command[] = [
     project: true,
     async run({ args, opt, stet, out, printError }) {
       const what = need(args[0], "item id, `all`, `status` or `setup`");
+      // Each mode's options only: `preview status --page 2` printed the status, the page quietly
+      // ignored (usability review v0.25.0).
+      const takes: Record<string, string[]> = { status: [], setup: ["extras"] };
+      const allowed = takes[what] ?? ["page", "before", "retry"];
+      const wrong = (["page", "before", "extras", "retry"] as const).filter((o) => opt[o] !== undefined && opt[o] !== false && !allowed.includes(o));
+      const mode = what in takes ? what : what === "all" ? "all" : "<id>";
+      if (wrong.length) throw usageError(`\`stet preview ${mode}\` takes no ${wrong.map((o) => `--${o}`).join(" or ")}. Run \`stet preview --help\`.`);
+      if (opt.before && opt.page === undefined) throw usageError("--before is for a whole page: add --page <n>. Run `stet preview --help`.");
       if (what === "status") {
         const s = await stet.previewStatus(true);
         return out(() => [`${s.status === "ready" ? green("ready") : yellow(s.status)}: ${s.message}`, ...(s.fix ? [`  ${s.fix}`] : [])].join("\n"), s);

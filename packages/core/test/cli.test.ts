@@ -16,7 +16,8 @@ describe("the command line", () => {
     for (const args of [["review", "--frob"], ["reject", "1.1", "-m"], ["--nope"]]) {
       const r = stet(repo, ...args);
       expect(r.code).toBe(2);
-      expect(r.err).toMatch(/^error: .+ Run `stet --help`\.\n$/);
+      // The command's own help where there is a command (usability review v0.25.0).
+      expect(r.err).toMatch(args[0] === "--nope" ? /^error: .+ Run `stet --help`\.\n$/ : new RegExp(`^error: .+ Run \`stet ${args[0]} --help\`\\.\\n$`));
       expect(r.err).not.toMatch(/at .*\.js:\d+/);
     }
     for (const v of [["--version"], ["-v"], ["version"]]) expect(stet(repo, ...v).out).toMatch(/^stet \d+\.\d+\.\d+\n$/);

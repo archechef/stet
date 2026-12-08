@@ -109,8 +109,25 @@ export function syncedSpot(
   return { page: best[op]!, y: Math.max(0, best[oq]! + (best[p] === page ? y - best[q]! : 0)) };
 }
 
-/** The page number typed in the whole document's page box, as a page of `count`: null if it isn't a number. */
-export function pageTyped(text: string, count: number): number | null {
-  const n = Number.parseInt(text.trim(), 10);
-  return Number.isFinite(n) ? Math.min(Math.max(1, n), Math.max(1, count)) : null;
+/**
+ * The page typed in the whole document's page box, of `count`: the page, or what is wrong with the
+ * entry. Only a whole number in range is a page: `2abc` went to page 2, and `banana` or 99 were
+ * quietly put back (usability review v0.25.0).
+ */
+export function pageTyped(text: string, count: number): { page: number } | { error: string } {
+  const t = text.trim();
+  const n = /^\d+$/.test(t) ? Number(t) : Number.NaN;
+  const pages = Math.max(1, count);
+  if (n >= 1 && n <= pages) return { page: n };
+  return { error: pages === 1 ? "There is only page 1." : `Type a page number from 1 to ${pages}.` };
+}
+
+/**
+ * Whether a key pressed outside the page goes to the page box (G), as on the page: from the bar's
+ * buttons too, but not while typing in a box or choosing in a list (usability review v0.25.0: G
+ * only worked with the page focused, which nothing said).
+ */
+export function barKey(key: string, tag: string): "page" | null {
+  if (key !== "g" && key !== "G") return null;
+  return ["INPUT", "SELECT", "TEXTAREA"].includes(tag.toUpperCase()) ? null : "page";
 }
