@@ -3,6 +3,10 @@
 ## Unreleased
 
 - **A preview includes the images and other binary files a change adds or replaces** (a figure in `#image("…")` or `\includegraphics`, a PDF figure). They were left out of the build, so a document showing an image the agent added didn't compile ("file not found"), and the preview said only that it was shown without them.
+- **Typst: a doubled space in a string of code is proposed**, wherever the string is (`return "two  words"`). Only strings after `#name`, `(`, `,`, `:` or `=` were seen as strings. Others were taken for reflow and dropped, so accepting everything Stet offered could leave a document that didn't compile.
+- **Typst: a renamed label is linked with `#link(<label>)`**, as with `#ref` and `@label`. Accepting the rename alone left the link to a label that no longer exists.
+- **Typst: a renamed `#let` is linked with its use in a call's argument** (`#text(fill: accent)`). Accepting the definition alone left `unknown variable`.
+- **Typst previews find packages in `TYPST_PACKAGE_PATH` and `TYPST_PACKAGE_CACHE_PATH`**, as Typst does. They only looked in the system's own folders, so a package that compiled with Typst was "not found" in the preview.
 
 ## 0.24.0 — 2026-12-07
 

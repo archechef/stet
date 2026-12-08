@@ -40,6 +40,14 @@ interface Frame {
  * punctuation only: nothing in them is markup.
  */
 export function tokenize(text: string): Token[] {
+  return scan(text);
+}
+
+/**
+ * `tokenize`, also noting where each string of code or maths is (from its `"` to the closing one),
+ * and the names in code (`accent` in `#text(fill: accent)`).
+ */
+function scan(text: string, strings: [number, number][] = [], names: Token[] = []): Token[] {
   const tokens: Token[] = [];
   const stack: Frame[] = [{ mode: "markup", close: null }];
   const top = () => stack[stack.length - 1]!;
@@ -148,6 +156,7 @@ export function tokenize(text: string): Token[] {
   const string = () => {
     let j = i + 1;
     while (j < text.length && text[j] !== '"' && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+    strings.push([i, Math.min(j + 1, text.length)]);
     push("punct", i + 1);
     plain(Math.min(j, text.length));
     if (text[i] === '"') push("punct", i + 1);
@@ -185,8 +194,10 @@ export function tokenize(text: string): Token[] {
         // A separator of arguments, table cells and statements: a unit ends there (`endsUnit`).
         push("cmd", i + 1);
         if (c === ";" && f.close === "\n") stack.pop();
-      } else if (IDENT_START.test(c) || WORD.test(c)) push("word", word(i, /[\p{L}\p{N}\p{M}_]/u, /-/));
-      else push("punct", i + 1);
+      } else if (IDENT_START.test(c) || WORD.test(c)) {
+        push("word", word(i, /[\p{L}\p{N}\p{M}_]/u, /-/));
+        if (IDENT_START.test(c)) names.push(tokens[tokens.length - 1]!);
+      } else push("punct", i + 1);
       continue;
     }
     // Markup.
@@ -322,10 +333,12 @@ function isKeyEdit(oldText: string, newText: string): boolean {
 }
 
 /**
- * Raw text (in backticks), and strings of code (`#include "chapter one.typ"`, an argument after
- * `(`, `,`, `:` or `=`): their spaces are content. A file name's doubled space was taken for
- * reflow, and the include was left reading a file that was renamed (release readiness 0d3e305,
- * P1). Quotes in markup text are prose, not strings.
+ * Raw text (in backticks), and strings of code (`#include "chapter one.typ"`, `return "two  words"`):
+ * their spaces are content. A file name's doubled space was taken for reflow, and the include was
+ * left reading a file that was renamed (release readiness 0d3e305, P1); a string after `return`,
+ * which the pattern below didn't see, lost its doubled space the same way (interop review v0.24.0,
+ * P1). The tokenizer knows which quotes start a string (in code and maths, not in markup, where
+ * quotes are prose); the pattern still covers a piece of code cut off from the `#` that opened it.
  */
 function verbatim(text: string): (t: Token) => boolean {
   const raw = [...text.matchAll(/(`{3,})[\s\S]*?\1|`[^`\n]+`/g)].map((m) => [m.index!, m.index! + m[0].length] as const);
@@ -333,7 +346,9 @@ function verbatim(text: string): (t: Token) => boolean {
     const at = m.index! + m[0].length - m[1]!.length;
     return [at, at + m[1]!.length] as const;
   });
-  const spans = [...raw, ...strings];
+  const scanned: [number, number][] = [];
+  scan(text, scanned);
+  const spans = [...raw, ...strings, ...scanned];
   if (!spans.length) return () => false;
   return (t) => spans.some(([a, b]) => t.start > a && t.start < b - 1);
 }
@@ -399,12 +414,16 @@ function labelsDefined(text: string): Map<string, number> {
 
 /** References `@a` (not in a string such as an import's "@preview/…", nor an e-mail address). */
 const atRefs = (t: string) => [...t.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_"/])@(${KEY})`, "gu"))].map((m) => m[1]!);
-/** Label values passed to `ref` or `cite`: `#ref(<a>)`, `#cite(<a>, form: "prose")`. */
+/**
+ * Label values passed to `ref`, `link` or `cite`: `#ref(<a>)`, `#link(<a>)[the introduction]`,
+ * `#cite(<a>, form: "prose")`. A link to a renamed label was left pointing at the old one (interop
+ * review v0.24.0).
+ */
 const passed = (t: string, fn: string) => [...t.matchAll(new RegExp(`\\b${fn}\\(\\s*<(${KEY})>`, "gu"))].map((m) => m[1]!);
 
 function used(kind: "label" | "citation", text: string): Map<string, number> {
   const t = keyText(text);
-  return count([...atRefs(t), ...passed(t, kind === "label" ? "ref" : "cite")]);
+  return count([...atRefs(t), ...passed(t, kind === "label" ? "(?:ref|link)" : "cite")]);
 }
 
 /** Keys counted in two windows that share their context: what the item stops and starts having. */
@@ -445,7 +464,18 @@ const definitions: DefinitionRules = {
     const code = codeOf(t);
     const maths = [...code.matchAll(/\$[^$]*\$/g)].map((m) => m[0]);
     const lines = [...code.matchAll(CODE_LINE)].map((m) => m[0].replace(/#?let\s+[\p{L}_][\p{L}\p{N}_-]*/gu, ""));
-    return [...maths, ...lines].some((s) => bare.test(s));
+    if ([...maths, ...lines].some((s) => bare.test(s))) return true;
+    // A name in code anywhere, as the tokenizer reads it: an argument (`#text(fill: accent)`) was
+    // missed, and the definition's rename accepted alone left `unknown variable` (interop review
+    // v0.24.0). Not an argument's or a field's own name (`accent: red`, `x.accent`), nor the one a
+    // `let` defines.
+    const names: Token[] = [];
+    scan(t, [], names);
+    return names.some((w) => {
+      if (w.text !== name) return false;
+      const after = t.slice(w.start + name.length, w.start + name.length + 4);
+      return t[w.start - 1] !== "." && !/^\s*:/.test(after) && !/^\s*=[^=>]/.test(after) && !/\blet\s+$/.test(t.slice(Math.max(0, w.start - 8), w.start));
+    });
   },
   noun: () => "definition",
   written: (name) => `#${name}`,

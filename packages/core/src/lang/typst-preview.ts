@@ -70,8 +70,20 @@ RUN apt-get update \\
 COPY --from=typst /usr/local/bin/typst /usr/local/bin/typst
 `;
 
-/** Where Typst keeps downloaded packages (`@preview/…`) and local ones (`@local/…`), as the Typst CLI and Tinymist do. */
+/**
+ * Where Typst keeps downloaded packages (`@preview/…`) and local ones (`@local/…`), as the Typst CLI
+ * and Tinymist do: `TYPST_PACKAGE_CACHE_PATH` and `TYPST_PACKAGE_PATH` when set (to an absolute
+ * path), else the system's folders. A package found through `TYPST_PACKAGE_PATH` compiled with
+ * Typst and was "not found" in the preview (interop review v0.24.0).
+ */
 export function typstPackageDirs(platform = process.platform, env = process.env, home = homedir()): { cache: string; local: string } {
+  const own = typstSystemPackageDirs(platform, env, home);
+  const { isAbsolute } = platform === "win32" ? win32 : posix;
+  const set = (v: string | undefined) => (v && isAbsolute(v) ? v : undefined);
+  return { cache: set(env.TYPST_PACKAGE_CACHE_PATH) ?? own.cache, local: set(env.TYPST_PACKAGE_PATH) ?? own.local };
+}
+
+function typstSystemPackageDirs(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): { cache: string; local: string } {
   // The given system's separators, not this one's (tests ask about every system on every system).
   const { join } = platform === "win32" ? win32 : posix;
   if (platform === "darwin")

@@ -15,6 +15,7 @@
  *   (`language`), LaTeX when in doubt; documentProfile(cfg) follows it.
  * - PDF previews of .typ files, by Typst's own typesetter (typst-preview.test.ts).
  */
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import { autoGroups } from "../src/grouping.js";
@@ -1162,4 +1163,95 @@ describe("a Typst file renamed with the include that reads it (release readiness
       expect(read(repo, to!)).toContain("The first chapter.");
     });
   }
+});
+
+// Typst review cases that broke a document accepted in part (interop review v0.24.0)
+
+const hasTypst = spawnSync("typst", ["--version"]).status === 0;
+
+/** Accept each decision unit alone, and everything but it (each in a fresh copy): Typst compiles each result. */
+async function compilesInEveryReview(before: Files, after: Files): Promise<Run> {
+  const r = await submitTyp(before, after);
+  const compile = (repo: string, what: string) => {
+    const c = spawnSync("typst", ["compile", "main.typ", "out.pdf"], { cwd: repo, encoding: "utf8" });
+    expect(c.status, `${what}: ${c.stderr}`).toBe(0);
+  };
+  await r.stet.accept(
+    r.items.map((i) => i.id),
+    { overrideLinked: true },
+  );
+  expect(read(r.repo, "main.typ")).toBe(after["main.typ"]);
+  if (hasTypst) compile(r.repo, "accepting everything");
+  for (const u of units(r)) {
+    const [fresh, other] = await Promise.all([submitTyp(before, after), submitTyp(before, after)]);
+    await fresh.stet.accept(u);
+    await other.stet.reject(u);
+    const rest = other.items.filter((i) => !u.includes(i.id)).map((i) => i.id);
+    if (rest.length) await other.stet.accept(rest, { overrideLinked: true });
+    if (hasTypst) {
+      compile(fresh.repo, `accepting only ${shown(u.map((id) => r.items.find((i) => i.id === id)!))}`);
+      compile(other.repo, `accepting all but ${shown(u.map((id) => r.items.find((i) => i.id === id)!))}`);
+    }
+  }
+  return r;
+}
+
+spec("Typst: what accepting part of a change must not break (interop review v0.24.0)", () => {
+  it("P1: proposes a doubled space in a string after `return`, with the code that depends on it", async () => {
+    const doc = (s: string, n: number) => `#let f() = { return "${s}" }\n#assert.eq(f().len(), ${n})\n\nThe text is #f().\n`;
+    const before = { "main.typ": doc("two words", 9) };
+    const after = { "main.typ": doc("two  words", 10) };
+    // Everything Stet offers, accepted, is the agent's file: before, the string's item was dropped,
+    // and the assertion alone stopped the build. (Accepting one without the other still fails the
+    // assertion: a dependency of meaning, not one Stet can see.)
+    const r = await submitTyp(before, after);
+    await r.stet.accept(r.items.map((i) => i.id));
+    expect(read(r.repo, "main.typ")).toBe(after["main.typ"]);
+    if (hasTypst) {
+      const c = spawnSync("typst", ["compile", "main.typ", "out.pdf"], { cwd: r.repo, encoding: "utf8" });
+      expect(c.status, c.stderr).toBe(0);
+    }
+  }, 60_000);
+
+  it("P1: the same in a string on a line of its own in a code block, and in a call's later argument", async () => {
+    const doc = (s: string) => `#let g(a, b) = a + b\n#let f() = {\n  "${s}"\n}\n#g("x", "${s}")\n\n#f()\n`;
+    const r = await submitTyp({ "main.typ": doc("two words") }, { "main.typ": doc("two  words") });
+    await r.stet.accept(r.items.map((i) => i.id));
+    expect(read(r.repo, "main.typ")).toBe(doc("two  words"));
+  });
+
+  it("P1: still ignores a reflowed paragraph, with quotes in its prose", async () => {
+    const r = await submitTyp(
+      { "main.typ": 'She said "two words" and left.\nThen more text.\n' },
+      { "main.typ": 'She said "two  words" and\nleft. Then more text.\n' },
+    );
+    expect(r.items).toEqual([]);
+  });
+
+  it("links a renamed label with the #link to it", async () => {
+    const doc = (l: string) => `= Introduction <${l}>\n\nSome text.\n\n= Results\n\nSee #link(<${l}>)[the introduction] for more.\n`;
+    const r = await compilesInEveryReview({ "main.typ": doc("intro") }, { "main.typ": doc("introduction") });
+    const label = find(r, (i) => i.oldText.includes("<intro>") && !i.context.before.endsWith("link("), "label");
+    const link = find(r, (i) => i !== label && (i.oldText.includes("intro") || i.context.before.endsWith("link(<")), "link");
+    expect(linkedOf(r, label.id).some((g) => g.items.includes(link.id))).toBe(true);
+  }, 60_000);
+
+  it("links a renamed #let with its use as a call's argument", async () => {
+    const doc = (n: string) => `#let ${n} = red\n\nSome text.\n\n#text(fill: ${n})[Caption]\n`;
+    const r = await compilesInEveryReview({ "main.typ": doc("accent") }, { "main.typ": doc("highlight") });
+    const def = find(r, (i) => i.context.before.endsWith("#let ") || i.oldText.includes("#let"), "definition");
+    const use = find(r, (i) => i !== def && i.oldText.includes("accent"), "use");
+    expect(linkedOf(r, def.id).some((g) => g.items.includes(use.id))).toBe(true);
+  }, 60_000);
+
+  it("doesn't take an argument's own name, a field, or a definition for a use", () => {
+    const uses = (t: string) => T().definitions!.usesIn(t, "accent", "let");
+    expect(uses("#text(fill: accent)[x]")).toBe(true);
+    expect(uses("#f(1, accent)")).toBe(true);
+    expect(uses("#text(accent: red)[x]")).toBe(false);
+    expect(uses("#let c = theme.accent")).toBe(false);
+    expect(uses("#let accent = red")).toBe(false);
+    expect(uses("The accent in prose.")).toBe(false);
+    expect(uses("#text(fill: red)[an accent in markup]")).toBe(false);
+  });
 });

@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { defaultConfig, validateConfig } from "../src/config.js";
 import { TYPST } from "../src/lang/index.js";
 import type { RunIsolated } from "../src/lang/profile.js";
@@ -176,6 +176,30 @@ describe("Typst previews: the document", () => {
       "C:\\Users\\u\\AppData\\Local\\typst\\packages",
     );
   });
+
+  it("takes Typst's own package-path variables first (interop review v0.24.0)", () => {
+    const env = { XDG_CACHE_HOME: "/c", XDG_DATA_HOME: "/d", TYPST_PACKAGE_PATH: "/mine/local", TYPST_PACKAGE_CACHE_PATH: "/mine/cache" };
+    expect(typstPackageDirs("linux", env, "/home/u")).toEqual({ cache: "/mine/cache", local: "/mine/local" });
+    expect(typstPackageDirs("darwin", { TYPST_PACKAGE_PATH: "/mine/local" }, "/Users/u")).toEqual({
+      cache: "/Users/u/Library/Caches/typst/packages",
+      local: "/mine/local",
+    });
+    expect(typstPackageDirs("win32", { TYPST_PACKAGE_PATH: "D:\\typst" }, "C:\\Users\\u").local).toBe("D:\\typst");
+    // Empty, or relative to a folder the build doesn't run in: the system's folders.
+    expect(typstPackageDirs("linux", { TYPST_PACKAGE_PATH: "", TYPST_PACKAGE_CACHE_PATH: "pkgs" }, "/home/u")).toEqual({
+      cache: "/home/u/.cache/typst/packages",
+      local: "/home/u/.local/share/typst/packages",
+    });
+  });
+
+  it("gives a process build the package folder set by TYPST_PACKAGE_PATH (interop review v0.24.0)", () => {
+    vi.stubEnv("TYPST_PACKAGE_PATH", "/mine/local");
+    try {
+      expect(TS.buildEnv({ status: "ready", isolation: "process", message: "" }, "/tmp/h", false).TYPST_PACKAGE_PATH).toBe("/mine/local");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("Typst previews: diagnostics and words", () => {
@@ -276,6 +300,28 @@ describe.skipIf(!hasTypst)("Typst previews: with Typst", () => {
     expect(eq![0]!.v).toBeGreaterThan(100);
     const caption = await TS.locate(run, work, "stet-build/main.pdf", "main.typ", [8, 8], "main.typ");
     expect(caption![0]!.v).toBeGreaterThan(eq![0]!.v);
+  });
+
+  it("compiles with a local package from TYPST_PACKAGE_PATH, in a build's own environment (interop review v0.24.0)", async () => {
+    const pkgs = join(dir, "my-packages");
+    mkdirSync(join(pkgs, "local", "hello", "0.1.0"), { recursive: true });
+    writeFileSync(join(pkgs, "local", "hello", "0.1.0", "typst.toml"), '[package]\nname = "hello"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n');
+    writeFileSync(join(pkgs, "local", "hello", "0.1.0", "lib.typ"), "#let hello = [Hello]\n");
+    const work = project({ "main.typ": `${PAGE}#import "@local/hello:0.1.0": hello\n#hello.\n` });
+    vi.stubEnv("TYPST_PACKAGE_PATH", pkgs);
+    try {
+      // As a process build runs: its own home, and only the variables the typesetter gives it.
+      const home = mkdtempSync(join(dir, "home-"));
+      const env = { PATH: process.env.PATH, HOME: home, ...TS.buildEnv({ status: "ready", isolation: "process", message: "" }, home, false) };
+      const own: RunIsolated = async (w, cmd) => {
+        const r = spawnSync(cmd[0]!, cmd.slice(1), { cwd: w, encoding: "utf8", env });
+        return { code: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+      };
+      const r = await TS.compile(own, work, "main.typ", defaultConfig("main").preview);
+      expect(r.pdf, r.log).toBe(join(work, "stet-build/main.pdf"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("markers move nothing on the page", async () => {
