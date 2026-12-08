@@ -203,4 +203,7 @@ writeFileSync(
   ),
 );
 const r = await stet.submit("claude-1", { title: "Polish wording", rationale: "Clearer terms." });
-console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id) }));
+// Whether previews can compile here (TeX or its image): without (as in CI), the checks that need a
+// compiled page are reported as skipped, and the panel must say what is missing instead.
+const env = await stet.previewStatus();
+console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), compiles: env.status === "ready", why: env.message }));

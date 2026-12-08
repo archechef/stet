@@ -632,6 +632,28 @@ exports.run = async function run() {
         // PDF preview: opens at once, and the compiled region arrives afterwards (when TeX and the
         // preview image are there; otherwise the panel says what is missing).
         await vscode.commands.executeCommand("stet.preview", fx.items[0]);
+        if (!fx.compiles) {
+          // Nothing compiles here (no TeX, no preview image: CI): the panel says what is missing.
+          // The checks that need a compiled page are named as skipped; the runner expects each.
+          const { preview } = ext.exports;
+          const said = (fx.why || "")
+            .split(/['’"&<]/)[0]
+            .trim()
+            .slice(0, 40);
+          const html = await until(
+            "the preview's message",
+            () => ((preview.html || "").includes('id="setup"') || (said && (preview.html || "").includes(said)) ? preview.html : null),
+            30000,
+          ).catch(() => preview.html || "");
+          skip("a PDF preview is built in the background", `previews can't compile here: ${fx.why}`);
+          check(
+            "where previews can't compile, the preview panel says what is missing",
+            html.includes('id="setup"') || (said && html.includes(said)),
+            html.slice(0, 600),
+          );
+          return;
+        }
+        skip("where previews can't compile, the preview panel says what is missing", "previews compile here");
         const { readdirSync, existsSync: exists } = require("node:fs");
         const previewDir = join(store, "previews");
         const result = await until(
@@ -662,6 +684,7 @@ exports.run = async function run() {
         // The hover shows the PDF preview once built (setting stet.pdfPreviews: "both" by default).
         // The position is looked up each time: the undo above changed the file on disk, and the
         // editor reloads it in its own time.
+        if (!fx.compiles) return void skip("the hover shows the PDF preview once it is built", `previews can't compile here: ${fx.why}`);
         const pdfUri = vscode.Uri.file(join(fx.repo, "main.tex"));
         const pdfHoverText = async () => {
           const doc = await vscode.workspace.openTextDocument(pdfUri);

@@ -72,6 +72,7 @@
       "two quick accepts accept two changes",
       "undo takes an accepted change out of the file",
       "undo of a rejection makes the change pending again",
+      "where previews can't compile, the preview panel says what is missing",
       "a PDF preview is built in the background",
       "the hover shows the PDF preview once it is built",
       "Diff of a pending change is an editable review of just that change",
@@ -167,6 +168,7 @@
       "two quick accepts accept two changes",
       "undo takes an accepted change out of the file",
       "undo of a rejection makes the change pending again",
+      "where previews can't compile, the preview panel says what is missing",
       "a PDF preview is built in the background",
       "the hover shows the PDF preview once it is built",
       "Diff of a pending change is an editable review of just that change",
@@ -244,7 +246,8 @@
       "the change to ch/two.typ has its Accept lens",
       "Typst compiles the document and finds the change on page 2, before and after",
       "the page view marks the changed words",
-      "the whole document's preview has every change on its page, marked"
+      "the whole document's preview has every change on its page, marked",
+      "without its image, the preview says how to set it up"
     ]
   }
 }

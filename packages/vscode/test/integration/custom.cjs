@@ -185,6 +185,7 @@ exports.run = async function run() {
           check("without its image, the preview says how to set it up", /stet preview setup/.test(html), html.slice(0, 600));
           return;
         }
+        skip("without its image, the preview says how to set it up", "the image is here");
         const previewDir = join(store, "previews");
         const result = await until(
           "preview",
