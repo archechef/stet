@@ -7,6 +7,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["packages/*/test/**/*.perf.ts"],
+    globalSetup: ["./vitest.setup.ts"],
+    silent: false,
     testTimeout: 300_000,
     hookTimeout: 60_000,
   },

@@ -80,6 +80,7 @@ export interface SideExpect {
 
 export interface HighlightCase {
   name: string;
+  language?: "typst";
   /** What it is, in the test's name. */
   what: string;
   text: string;
@@ -319,6 +320,43 @@ ${filler(25, 4)}
     replace: "Therefore both ciphertexts look alike",
     after: { marked: ["Therefore"], unmarked: ["ciphertexts", "alike"] },
     before: { marked: ["Hence"], unmarked: ["ciphertexts", "alike"] },
+  },
+];
+
+export const TYPST_CASES: HighlightCase[] = [
+  {
+    name: "typst-repeated-passage",
+    language: "typst",
+    what: "the edited occurrence of a repeated phrase in Typst",
+    text: `= Introduction
+
+The system has a reliable estimate in this early account.
+
+#pagebreak()
+= Results
+
+In the first experiment, the system has a reliable estimate for small samples.
+
+In the second experiment, the system has a reliable estimate for large samples.
+`,
+    from: "In the second experiment",
+    find: "reliable estimate",
+    replace: "precise estimate",
+    before: { page: 2, marked: ["reliable"], unmarked: ["second", "estimate", "large"] },
+    after: { page: 2, marked: ["precise"], unmarked: ["second", "estimate", "large", "reliable"] },
+  },
+  {
+    name: "typst-operand-order",
+    language: "typst",
+    what: "a Typst operand swap without marking adjacent prose",
+    text: `= From the measurements
+
+The equation $x - y$ describes the model. The remainder is unchanged.
+`,
+    find: "$x - y$",
+    replace: "$y - x$",
+    before: { marked: ["x", "y"], unmarked: ["equation", "describes", "remainder"] },
+    after: { marked: ["x", "y"], unmarked: ["equation", "describes", "remainder"] },
   },
 ];
 

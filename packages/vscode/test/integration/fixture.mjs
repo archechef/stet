@@ -6,7 +6,8 @@
 //   `compiles` says whether previews can compile here.
 // - markdown: a project of Markdown files, whose changes show rendered (custom.cjs).
 // - typst: a Typst paper with a chapter on its second page, for its PDF previews (custom.cjs). Its
-//   preview image is preview.typstImage's, or STET_IT_TYPST_IMAGE's.
+//   preview image is preview.typstImage's, or STET_IT_TYPST_IMAGE's. STET_IT_REQUIRE_TYPST_PREVIEW=1
+//   uses native tools on this fixture and fails if they cannot compile it.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -94,22 +95,22 @@ if (kind === "typst") {
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "init");
   const stet = await Stet.init(repo);
-  if (process.env.STET_IT_TYPST_IMAGE) {
+  const required = process.env.STET_IT_REQUIRE_TYPST_PREVIEW === "1";
+  const typstImage = process.env.STET_IT_TYPST_IMAGE;
+  if (required || typstImage) {
     const configFile = join(stet.storeRoot, "config.json");
     const raw = JSON.parse(readFileSync(configFile, "utf8"));
-    writeFileSync(configFile, JSON.stringify({ ...raw, preview: { ...(raw.preview ?? {}), typstImage: process.env.STET_IT_TYPST_IMAGE } }, null, 2));
+    const preview = { ...raw.preview, ...(typstImage ? { typstImage } : {}), ...(required ? { isolation: "process" } : {}) };
+    writeFileSync(configFile, JSON.stringify({ ...raw, preview }, null, 2));
   }
-  const cfg = await stet.config();
-  let image = false;
-  try {
-    execFileSync("podman", ["image", "exists", cfg.preview.typstImage]);
-    image = true;
-  } catch {}
+  const env = await stet.previewStatus();
+  const compiles = env.status === "ready";
+  if (required && !compiles) throw new Error(`STET_IT_REQUIRE_TYPST_PREVIEW is set. ${env.message}`);
   const agent = await stet.newAgent("claude-1", { kind: "claude-code" });
   const f = join(agent.worktree, "ch", "two.typ");
   writeFileSync(f, readFileSync(f, "utf8").replace("effective in practice", "effective in real use"));
   const r = await stet.submit("claude-1", { title: "Wording" });
-  console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "ch/two.typ", language: "typst", image }));
+  console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "ch/two.typ", language: "typst", compiles }));
   process.exit(0);
 }
 

@@ -65,6 +65,43 @@ describe("a submit is written in one step (code quality report 6a517ae, refactor
     const r = await stet.submit("a", { title: "revised" });
     expect(r.superseded).toEqual([items[0]!.id]);
   });
+
+  for (const boundary of ["before", "after"] as const)
+    it(`recovers a linked submission interrupted ${boundary} appending its event`, async () => {
+      const { stet, repo } = await setup({ "main.tex": PAPER });
+      const { worktree } = await stet.newAgent("a");
+      const revised = PAPER.replaceAll("sec:intro", "sec:context");
+      writeFileSync(join(worktree, "main.tex"), revised);
+      const appendEvent = stet.store.appendEvent.bind(stet.store);
+      const fail = vi.spyOn(stet.store, "appendEvent").mockImplementation(async (event) => {
+        if (event.type !== "items_submitted") return appendEvent(event);
+        if (boundary === "after") await appendEvent(event);
+        throw new Error("interrupted at submission event");
+      });
+      try {
+        await expect(stet.submit("a", { title: "Rename a label" })).rejects.toThrow("interrupted at submission event");
+      } finally {
+        fail.mockRestore();
+      }
+      const journal = join(stet.store.root, "batch.json");
+      expect(existsSync(journal)).toBe(true);
+
+      const recovered = await Stet.open(repo);
+      const retry = await recovered.submit("a", { title: "Retry renamed label" });
+      expect(retry.items).toEqual([]);
+      expect(existsSync(journal)).toBe(false);
+      const [round] = await recovered.listChangesets();
+      const items = await recovered.listItems();
+      expect(await recovered.listChangesets()).toHaveLength(1);
+      expect(round?.items).toEqual(items.map((item) => item.id));
+      expect(items).toHaveLength(2);
+      expect(await recovered.listGroups()).toEqual([expect.objectContaining({ kind: "linked", items: round!.items })]);
+      expect((await recovered.events()).filter((event) => event.type === "items_submitted")).toEqual([
+        expect.objectContaining({ items: round!.items, data: { changeset: round!.id } }),
+      ]);
+      await recovered.accept(round!.items);
+      expect(readFileSync(join(repo, "main.tex"), "utf8")).toBe(revised);
+    });
 });
 
 describe("a store a newer Stet changed the format of (release readiness 95a262a, item 3)", () => {

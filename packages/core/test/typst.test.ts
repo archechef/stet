@@ -27,6 +27,7 @@ import { settleParts } from "../src/parts.js";
 import { type Edit, splitText } from "../src/split.js";
 import { normalizeWs, paragraphChange } from "../src/text.js";
 import { edit, git, makeItem, read, setup, write } from "./helpers.js";
+import { hasTypst, requireRenderers } from "./render-test-tools.js";
 
 const TYPST = PROFILES.find((p) => p.id === "typst") as LanguageProfile | undefined;
 const T = () => TYPST!;
@@ -1167,7 +1168,7 @@ describe("a Typst file renamed with the include that reads it (release readiness
 
 // Typst review cases that broke a document accepted in part (interop review v0.24.0)
 
-const hasTypst = spawnSync("typst", ["--version"]).status === 0;
+requireRenderers(hasTypst ? [] : ["typst"]);
 
 /** Accept each decision unit alone, and everything but it (each in a fresh copy): Typst compiles each result. */
 async function compilesInEveryReview(before: Files, after: Files): Promise<Run> {

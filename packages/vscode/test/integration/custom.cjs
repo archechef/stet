@@ -172,7 +172,7 @@ exports.run = async function run() {
         // Typst compiles the document; its markers find the change on the page (the second, in an
         // included file), before and after, and the page view marks the changed words.
         await vscode.commands.executeCommand("stet.preview", fx.items[0]);
-        if (!fx.image) {
+        if (!fx.compiles) {
           // Without its image, the panel says how to set it up.
           const { preview } = vscode.extensions.getExtension("archechef.stet-vscode").exports;
           const html = await until("the setup message", () => (/stet preview setup/.test(preview.html || "") ? preview.html : null), 30000).catch(
@@ -185,7 +185,7 @@ exports.run = async function run() {
           check("without its image, the preview says how to set it up", /stet preview setup/.test(html), html.slice(0, 600));
           return;
         }
-        skip("without its image, the preview says how to set it up", "the image is here");
+        skip("without its image, the preview says how to set it up", "previews compile here");
         const previewDir = join(store, "previews");
         const result = await until(
           "preview",

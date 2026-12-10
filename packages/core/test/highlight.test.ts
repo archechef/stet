@@ -11,20 +11,23 @@
  *   `STET_HIGHLIGHT_RECORD=1` writes the recordings anew; `STET_HIGHLIGHT_SHOW=1` prints what each case marks.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { LATEX } from "../src/lang/index.js";
+import { LATEX, TYPST } from "../src/lang/index.js";
 import { plainWords } from "../src/lang/latex-preview.js";
+import { plainWords as typstWords } from "../src/lang/typst-preview.js";
 import { applyChanges, changeSpans, PreviewBuilder, type PreviewRequest, type PreviewTraceSide } from "../src/preview/builder.js";
 import { which } from "../src/preview/env.js";
 import { type Box, locateChanges, normWord, type PageMarks, type PdfWord, pageMarks, wordDiff } from "../src/preview/words.js";
 import { git, setup } from "./helpers.js";
-import { CASES, type HighlightCase, type SideExpect, startOf } from "./highlight-corpus.js";
+import { CASES, type HighlightCase, type SideExpect, startOf, TYPST_CASES } from "./highlight-corpus.js";
+import { requireRenderers } from "./render-test-tools.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/highlight/", import.meta.url));
 const RECORD = process.env.STET_HIGHLIGHT_RECORD === "1";
+const filename = (c: HighlightCase) => (c.language === "typst" ? "main.typ" : "main.tex");
 
 /** A case's change as a preview request against its document's text. */
 function request(c: HighlightCase, base = "0".repeat(40)): PreviewRequest {
@@ -33,7 +36,7 @@ function request(c: HighlightCase, base = "0".repeat(40)): PreviewRequest {
     base,
     key: `${c.name}-1`,
     target: 0,
-    changes: [{ file: "main.tex", baseText: c.text, eol: "lf", range: { start, end: start + c.find.length }, newText: c.replace }],
+    changes: [{ file: filename(c), baseText: c.text, eol: "lf", range: { start, end: start + c.find.length }, newText: c.replace }],
   };
 }
 
@@ -72,11 +75,16 @@ function check(name: string, side: "after" | "before", shown: Shown | null, exp:
       words.some((w) => same(w, m) && inside(w, s.marks)),
       `${say}: '${m}' isn't marked`,
     ).toBe(true);
-  for (const u of exp.unmarked ?? [])
+  for (const u of exp.unmarked ?? []) {
+    expect(
+      words.some((w) => same(w, u)),
+      `${at}: expected unmarked word '${u}' is missing`,
+    ).toBe(true);
     expect(
       words.some((w) => same(w, u) && inside(w, s.marks)),
       `${say}: '${u}' is marked`,
     ).toBe(false);
+  }
   // A gap next to the word before the spot or the one after it ("" for either).
   if (exp.gap) {
     const [b, a] = exp.gap;
@@ -101,8 +109,9 @@ function replay(c: HighlightCase, rec: Recording): { after: Shown; before: Shown
   const req = request(c);
   const applied = applyChanges(req.changes, req.target)!;
   const spans = changeSpans(req, applied);
-  const a = locateChanges(rec.after.words, rec.after.lines, spans.after, plainWords);
-  const b = rec.before ? locateChanges(rec.before.words, rec.before.lines, spans.before, plainWords) : null;
+  const plain = c.language === "typst" ? typstWords : plainWords;
+  const a = locateChanges(rec.after.words, rec.after.lines, spans.after, plain);
+  const b = rec.before ? locateChanges(rec.before.words, rec.before.lines, spans.before, plain) : null;
   const around = (words: PdfWord[], page: number) => words.filter((w) => w.page >= page - 1 && w.page <= page + 1);
   const aWords = around(rec.after.words, a.page);
   const bWords = b ? around(rec.before!.words, b.page) : [];
@@ -116,7 +125,7 @@ function replay(c: HighlightCase, rec: Recording): { after: Shown; before: Shown
 const round = (w: PdfWord): PdfWord => ({ ...w, x0: +w.x0.toFixed(2), y0: +w.y0.toFixed(2), x1: +w.x1.toFixed(2), y1: +w.y1.toFixed(2) });
 
 describe("preview highlighting, from recorded pages (feedback 2026-12-07)", () => {
-  for (const c of CASES) {
+  for (const c of [...CASES, ...TYPST_CASES]) {
     it(`marks ${c.what}`, () => {
       const file = join(FIXTURES, `${c.name}.json`);
       if (!existsSync(file)) throw new Error(`No recording of ${c.name}: run the end-to-end test with STET_HIGHLIGHT_RECORD=1 (scripts/highlight-tex.sh).`);
@@ -127,28 +136,35 @@ describe("preview highlighting, from recorded pages (feedback 2026-12-07)", () =
   }
 });
 
-const PROGRAMS = ["latexmk", "synctex", "pdftotext", "pdfinfo", "pdftoppm"];
-const tex = await Promise.all(PROGRAMS.map((p) => which(p))).then((found) => found.every(Boolean));
-
-describe.skipIf(!tex)("preview highlighting, end to end with TeX (feedback 2026-12-07)", () => {
-  const PV = { ...defaultConfig("main").preview, isolation: "process" as const, timeout: 120 };
-  const env = { status: "ready" as const, isolation: "process" as const, message: "", bin: "/usr/bin" };
-  for (const c of CASES) {
-    it(`marks ${c.what}`, async () => {
-      const { stet, repo } = await setup({ "main.tex": c.text });
-      const builder = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, env, LATEX, "ab12");
-      const rec: Partial<Recording> = { before: null };
-      const r = await builder.preview(request(c, git(repo, "rev-parse", "HEAD")), { pages: true, trace: (side, t) => (rec[side] = t) });
-      expect(r.status, JSON.stringify(r).slice(0, 2000)).toBe("ready");
-      if (r.status !== "ready" || !r.pages || !rec.after) throw new Error("no page view");
-      if (RECORD) {
-        mkdirSync(FIXTURES, { recursive: true });
-        const keep = (t: PreviewTraceSide) => ({ lines: t.lines, words: t.words.map(round) });
-        writeFileSync(join(FIXTURES, `${c.name}.json`), `${JSON.stringify({ after: keep(rec.after), before: rec.before ? keep(rec.before) : null })}\n`);
-      }
-      const words = (t: PreviewTraceSide | null | undefined) => t?.words ?? [];
-      check(c.name, "after", { ...r.pages.after, words: words(rec.after) }, c.after);
-      check(c.name, "before", r.pages.before && { ...r.pages.before, words: words(rec.before) }, c.before);
-    });
-  }
-});
+const toolchains = [
+  { name: "LaTeX", profile: LATEX, cases: CASES, tools: ["latexmk", "synctex"] },
+  { name: "Typst", profile: TYPST, cases: TYPST_CASES, tools: ["typst"] },
+];
+const pv = { ...defaultConfig("main").preview, isolation: "process" as const, timeout: 120 };
+for (const { name, profile, cases, tools } of toolchains) {
+  const programs = [...tools, "pdftotext", "pdfinfo", "pdftoppm"];
+  const available = await Promise.all(programs.map((program) => which(program)));
+  const missing = programs.filter((_, i) => !available[i]);
+  requireRenderers(missing);
+  describe.skipIf(missing.length > 0)(`preview highlighting with real ${name}`, () => {
+    for (const c of cases) {
+      it(`marks ${c.what}`, async () => {
+        const { stet, repo } = await setup({ [filename(c)]: c.text });
+        const env = { status: "ready" as const, isolation: "process" as const, message: "", bin: dirname(available[0]!) };
+        const builder = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), pv, env, profile, "ab12");
+        const rec: Partial<Recording> = { before: null };
+        const r = await builder.preview(request(c, git(repo, "rev-parse", "HEAD")), { pages: true, trace: (side, t) => (rec[side] = t) });
+        expect(r.status, JSON.stringify(r).slice(0, 2000)).toBe("ready");
+        if (r.status !== "ready" || !r.pages || !rec.after) throw new Error("no page view");
+        if (RECORD) {
+          mkdirSync(FIXTURES, { recursive: true });
+          const keep = (t: PreviewTraceSide) => ({ lines: t.lines, words: t.words.map(round) });
+          writeFileSync(join(FIXTURES, `${c.name}.json`), `${JSON.stringify({ after: keep(rec.after), before: rec.before ? keep(rec.before) : null })}\n`);
+        }
+        const words = (t: PreviewTraceSide | null | undefined) => t?.words ?? [];
+        check(c.name, "after", { ...r.pages.after, words: words(rec.after) }, c.after);
+        check(c.name, "before", r.pages.before && { ...r.pages.before, words: words(rec.before) }, c.before);
+      });
+    }
+  });
+}

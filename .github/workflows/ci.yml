@@ -83,20 +83,20 @@ jobs:
       - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
       - run: npm ci
       - run: npm run build
-      - run: npx vitest run packages/core/test/jujutsu.test.ts
+      - run: npx vitest run packages/core/test/jujutsu.test.ts packages/core/test/fuzz.test.ts
 
   # The VS Code integration test (both runtime modes, and the Markdown, Typst and imported-profile
   # projects) in a real VS Code under Xvfb: the oldest VS Code the extension supports and a recent
   # one, each pinned and checksum-checked. The output is kept as an artifact.
   vscode:
     name: vscode (${{ matrix.vscode }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
           - { vscode: 1.101.0, sha256: 5db54c1638f83c44b7bc96be53292e2595d84e4272540479e57f1264432386fd }
-          - { vscode: 1.149.0, sha256: f1ded37104f5e121d475256593bf47de8863ad404237e8c7110d8edf54e19d46 }
+          - { vscode: 1.149.0, sha256: f1ded37104f5e121d475256593bf47de8863ad404237e8c7110d8edf54e19d46, renderers: true }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -115,8 +115,30 @@ jobs:
       - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
       - run: npm ci
       - run: npm run build
+      - name: Install preview tools
+        if: matrix.renderers
+        env:
+          TYPST_VERSION: 0.15.1
+          TYPST_SHA256: a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends latexmk texlive-latex-extra texlive-fonts-recommended poppler-utils lmodern
+          archive="typst-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/typst.tar.xz" "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/${archive}.tar.xz"
+          echo "$TYPST_SHA256  $RUNNER_TEMP/typst.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/typst.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Verify real PDF marks and compiled Typst decisions
+        if: matrix.renderers
+        env:
+          STET_REQUIRE_RENDERERS: "1"
+        run: >-
+          npm test -- packages/core/test/highlight.test.ts packages/core/test/typst.test.ts
+          packages/core/test/typst-fuzz.test.ts packages/core/test/typst-preview.test.ts
       - name: Integration test
         working-directory: packages/vscode
+        env:
+          STET_IT_REQUIRE_TYPST_PREVIEW: ${{ matrix.renderers && '1' || '0' }}
         run: |
           set -o pipefail
           xvfb-run -a node test/integration/run.mjs 2>&1 | tee "$RUNNER_TEMP/vscode-integration.log"

@@ -14,6 +14,7 @@ import type { Stet } from "../src/service.js";
 import { CLI_DIST, git, PAPER, read, setup, write } from "./helpers.js";
 
 const POINTS = Number(process.env.CRASH_POINTS ?? 12);
+if (!Number.isSafeInteger(POINTS) || POINTS < 1) throw new Error("CRASH_POINTS must be a positive integer.");
 const FROM = "effective in practice";
 const TO = "effective in real use";
 
@@ -139,8 +140,12 @@ const DRILLS: Record<string, Drill> = {
       git(p.repo, "commit", "-qam", "reviewer");
       return { ...p, cwd: p.wt, args: ["sync"] };
     },
-    async check({ repo, wt }) {
-      return read(wt, "main.tex") === read(repo, "main.tex") ? null : "the workspace isn't on the reviewer's text";
+    async check({ stet, repo, wt }) {
+      if (read(wt, "main.tex") !== read(repo, "main.tex")) return "the workspace isn't on the reviewer's text";
+      const agent = await stet.store.getAgent("a");
+      if (agent?.syncing) return "a sync recovery marker was left behind";
+      if (agent?.lastTip !== git(wt, "rev-parse", "HEAD")) return "the agent's recorded tip doesn't match its worktree";
+      return null;
     },
   },
 };
@@ -153,10 +158,12 @@ describe.skipIf(process.platform === "win32" || !existsSync(CLI_DIST))("crash dr
       const { took } = await killedAfter(full.cwd, full.args, 60_000);
       expect(await drill.check(full), "a complete run").toBeNull();
       const bad: string[] = [];
+      let interrupted = 0;
       for (let k = 0; k < POINTS; k++) {
         const ms = Math.round(((k + 0.5) / POINTS) * took);
         const p = await drill.prepare();
         const { killed } = await killedAfter(p.cwd, p.args, ms);
+        if (killed) interrupted++;
         // The next command finds a readable store and no lock in the way…
         const look = cli(p.repo, "--json", "review", "--all");
         if (look.code !== 0) {
@@ -172,9 +179,11 @@ describe.skipIf(process.platform === "win32" || !existsSync(CLI_DIST))("crash dr
           bad.push(`killed at ${ms} ms${killed ? "" : " (had finished)"}: running it again failed: ${again.out.slice(0, 300)}`);
         const err = await drill.check(p);
         if (err) bad.push(`killed at ${ms} ms${killed ? "" : " (had finished)"}: ${err}`);
-        if (existsSync(join(p.stet.store.root, "txn.json"))) bad.push(`killed at ${ms} ms: a journal was left behind`);
+        for (const journal of ["txn.json", "batch.json", "delivering.json"]) {
+          if (existsSync(join(p.stet.store.root, journal))) bad.push(`killed at ${ms} ms: ${journal} was left behind`);
+        }
       }
-      console.log(`${name}: ${POINTS} kill points over ${took} ms, ${bad.length} failed`);
+      console.log(`${name}: ${interrupted}/${POINTS} attempts interrupted the process over ${took} ms, ${bad.length} failed`);
       expect(bad).toEqual([]);
     });
 });

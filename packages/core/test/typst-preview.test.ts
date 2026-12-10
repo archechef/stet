@@ -28,6 +28,7 @@ import {
   typstPackageDirs,
   withMarkers,
 } from "../src/lang/typst-preview.js";
+import { hasTypst, requireRenderers } from "./render-test-tools.js";
 
 const TS = TYPST_TYPESETTER;
 
@@ -244,7 +245,7 @@ describe("Typst previews: diagnostics and words", () => {
 // ---------------------------------------------------------------------------
 // With Typst itself (the dev container has it).
 
-const hasTypst = spawnSync("typst", ["--version"]).status === 0;
+requireRenderers(hasTypst ? [] : ["typst"]);
 
 describe.skipIf(!hasTypst)("Typst previews: with Typst", () => {
   const dir = mkdtempSync(join(tmpdir(), "stet-typst-"));

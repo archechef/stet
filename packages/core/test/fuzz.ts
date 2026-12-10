@@ -9,20 +9,8 @@
 import { execFileSync } from "node:child_process";
 import { type Item, isLive, linkedRest } from "../src/model.js";
 import { Stet } from "../src/service.js";
+import { dumpFuzzCase, fuzzRng as rng } from "./fuzz-support.js";
 import { git, read, setup, write } from "./helpers.js";
-
-/** mulberry32: small, seeded, good enough to pick edits. */
-function rng(seed: number) {
-  let a = seed >>> 0;
-  const next = () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  return { next, int: (n: number) => Math.floor(next() * n), pick: <T>(xs: T[]) => xs[Math.floor(next() * xs.length)]! };
-}
 
 const WORDS =
   "the method model result proof data change review paper section figure value bound case reader argument small large simple clear first second".split(" ");
@@ -132,6 +120,7 @@ export const hasJj = (() => {
     return false;
   }
 })();
+if (process.env.STET_REQUIRE_JJ === "1" && !hasJj) throw new Error("STET_REQUIRE_JJ is set, but the fuzz suite cannot run jj.");
 
 const jj = (cwd: string, ...args: string[]) =>
   execFileSync("jj", ["--no-pager", "--color=never", ...args], {
@@ -155,7 +144,7 @@ export async function round(seed: number, opts: { jj?: boolean } = {}) {
   const { worktree: wt } = await stet.newAgent("a");
   write(wt, "main.tex", agentText);
   const sub = await stet.submit("a", { title: "fuzz" });
-  if (process.env.FUZZ_DUMP) (await import("node:fs")).writeFileSync(`${process.env.FUZZ_DUMP}-${seed}.json`, JSON.stringify({ original, agentText }));
+  dumpFuzzCase(opts.jj ? "jj-round" : "latex-round", seed, { original, agentText, edits: done });
   return { stet, repo, wt, original, agentText, items: sub.items, done, r, secs };
 }
 
@@ -333,6 +322,7 @@ export const twoAgents: Scenario = async (seed) => {
   const original = render(secs);
   const done: string[] = [];
   const texts = [agentVersion(r, secs, { n: 0 }, done), agentVersion(r, secs, { n: 500 }, done)];
+  dumpFuzzCase("two-agents", seed, { original, agentTexts: texts, edits: done });
   const { stet, repo } = await setup({ "main.tex": original });
   const subs = [];
   for (const [n, id] of ["a", "b"].entries()) {
@@ -342,11 +332,15 @@ export const twoAgents: Scenario = async (seed) => {
   }
   const order: string[] = [];
   try {
+    for (const [n, sub] of subs.entries()) {
+      const empty = !sub.items.length && noProposals(seed, done, original, texts[n]!);
+      if (empty) return `${n === 0 ? "first" : "second"} agent: ${empty}`;
+    }
     if (subs[0]!.items.length) {
       order.push("a*");
       await stet.accept(subs[0]!.items.map((i) => i.id));
       if (read(repo, "main.tex") !== texts[0]) return fail(seed, done, `first agent: text differs ${firstDiff(read(repo, "main.tex"), texts[0]!)}`, order);
-    } else if (noProposals(seed, done, original, texts[0]!)) return noProposals(seed, done, original, texts[0]!);
+    }
     const err = await acceptPending({ stet, r }, order, { agent: "b", staleOk: true });
     if (err) return fail(seed, done, err, order);
     const left = (await stet.store.items()).filter((i) => i.status !== "accepted" && i.status !== "stale" && i.status !== "rejected");
@@ -458,6 +452,12 @@ export const movingBase: Scenario = async (seed) => {
         refused = true;
       }
     }
+    const reviewerSentences = (text: string) => [...text.matchAll(/The reviewer adds sentence \d+\./g)].map((hit) => hit[0]).sort();
+    const actual = reviewerSentences(read(repo, "main.tex"));
+    const expected = edited.map((_, n) => `The reviewer adds sentence ${2000 + n}.`);
+    if (actual.join("\n") !== expected.join("\n"))
+      return fail(seed, done, `reviewer sentences: ${actual.join(" ") || "none"}, expected ${expected.join(" ")}`, order);
+    if (!committed && reviewerSentences(read(wt, "main.tex")).length) return fail(seed, done, "agent got the reviewer's private edits", order);
     if (refused || (await stet.store.items()).some((i) => i.status === "stale")) return null;
     // Uncommitted edits of the reviewer stay theirs: the agent doesn't get them.
     const mine = (t: string) => (committed ? t : t.replace(/ The reviewer adds sentence \d+\./g, ""));
