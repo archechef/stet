@@ -53,13 +53,17 @@ export function anchorNear(item: Anchorable, target: string, ref: string | undef
   // Likewise a change that touches an accepted one: the text on that side is the neighbour's, and
   // a line diff may align it either way. An insertion where a paragraph moved away from was put
   // where the paragraph went (fuzz seed 218: the two paragraphs swapped, an equal match either way).
-  const touching = neighbours.some((n) => n.range.end === start || n.range.start === end);
-  const first = sameSpot || touching;
-  if (!first) {
-    const span = anchor(item, target, ref);
-    if (span || ref === undefined) return span;
-  }
-  if (ref === undefined) return null;
+  // Only white space between them counts as touching: a paragraph added by each of two agents, one
+  // before the line break and one after it, went in the wrong way round, and undoing one was then
+  // refused (fuzz seed 5200112).
+  const touches = (from: number, to: number) => from <= to && (from === to || (ref !== undefined && !ref.slice(from, to).trim()));
+  const touching = neighbours.some((n) => touches(n.range.end, start) || touches(end, n.range.start));
+  // Elsewhere the place found without them is certain where its surroundings are as they were. If
+  // not, the neighbours may have changed them, and the place found with them counts: a word was
+  // changed in a paragraph moved there, which had the same word (fuzz seed 9200544).
+  const alone = sameSpot || touching ? undefined : anchor(item, target, ref);
+  if (alone && (!neighbours.length || inContext(item, target, alone))) return alone;
+  if (ref === undefined) return alone ?? null;
   const others = neighbours
     .filter((n) => n.range.end <= start || n.range.start >= end)
     .filter((n) => ref.slice(n.range.start, n.range.end) === n.oldText)
@@ -89,8 +93,12 @@ export function anchorNear(item: Anchorable, target: string, ref: string | undef
     built && text.slice(range.start, range.end) === item.oldText
       ? anchor({ ...item, range, context: captureContext(text, range.start, range.end) }, target, text)
       : null;
-  return near ?? (first ? anchor(item, target, ref) : null);
+  return near ?? (alone === undefined ? anchor(item, target, ref) : alone);
 }
+
+/** Whether the item's whole context is around `span`. */
+const inContext = ({ context }: Anchorable, target: string, span: Span) =>
+  target.startsWith(context.after, span.end) && target.slice(0, span.start).endsWith(context.before);
 
 /**
  * Several insertions at one spot (entries appended to a .bib file, paragraphs added at the end of
@@ -125,6 +133,8 @@ export function chainInsertions(
 type Mapper = ((offset: number, isEnd: boolean) => number | null) & {
   /** Whether [start, end) of the target lies in text unchanged from the reference (somewhere), also within changed lines. */
   unchanged(start: number, end: number): boolean;
+  /** Whether [start, end) of the target lies in whole lines unchanged from the reference. */
+  inLines(start: number, end: number): boolean;
 };
 
 /**
@@ -251,15 +261,16 @@ function buildMapper(ref: string, target: string): Mapper {
     if (offset === ref.length && isEnd !== undefined && lastEqual) return target.length;
     return inHunk(offset, isEnd);
   };
+  const inLines = (start: number, end: number) => equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart));
   // Unchanged lines, and unchanged characters of changed lines: two like sentences on one line,
   // one reworded, had the other's words taken for the change's own (release readiness v1, P1).
   const unchanged = (start: number, end: number) => {
-    if (equal.some((s) => s.tgtStart <= start && end <= s.tgtStart + (s.refEnd - s.refStart))) return true;
+    if (inLines(start, end)) return true;
     const h = hunk(before(start, true));
     if (start < h.t0 || end > h.t1) return false;
     return h.inner.some((s) => h.t0 + s.tgtStart <= start && end <= h.t0 + s.tgtStart + (s.refEnd - s.refStart));
   };
-  return Object.assign(map, { unchanged });
+  return Object.assign(map, { unchanged, inLines });
 }
 
 /**
@@ -331,6 +342,18 @@ function exactWithContext({ oldText, context }: Anchorable, target: string): Spa
   return { start: s, end: s + oldText.length };
 }
 
+/** Characters right before and after a change that tell its place from one with other words around it. */
+const NEXT_TO_CHARS = 12;
+/** Old text shorter than this says little about where it belongs. */
+const FEW_CHARS = 40;
+
+/** Whether the text right before, and right after, the item is there too with the item at `at`. */
+function nextTo({ oldText, context }: Anchorable, text: string, at: number): [boolean, boolean] {
+  const before = context.before.slice(-NEXT_TO_CHARS);
+  const after = context.after.slice(0, NEXT_TO_CHARS);
+  return [!!before && text.startsWith(before, at - before.length), !!after && text.startsWith(after, at + oldText.length)];
+}
+
 function findOldText(item: Anchorable, target: string, ref?: string): Span | null {
   const { oldText, range, context } = item;
   const check = (s: number, e: number) => target.slice(s, e) === oldText;
@@ -375,6 +398,16 @@ function findOldText(item: Anchorable, target: string, ref?: string): Span | nul
         if (contextScore(s, e) < FUZZY_THRESHOLD) {
           const exact = exactWithContext(item, target);
           if (exact && exact.start !== s) return exact;
+          // Nor exactly. A few words found inside changed lines, with other words on both sides,
+          // are not the change's own: a word was changed in the paragraph that had moved before
+          // it (fuzz seed 5100037), or in another sentence after its own was deleted. Its own
+          // place is the one with the same words right around it, if any, and the reference has
+          // no second one.
+          if (oldText.length < FEW_CHARS && !map.inLines(s, e) && !nextTo(item, target, s).some(Boolean)) {
+            const own = allIndexesOf(target, oldText).filter((k) => nextTo(item, target, k).every(Boolean));
+            const unique = own.length === 1 && allIndexesOf(ref, oldText).filter((k) => nextTo(item, ref, k).every(Boolean)).length === 1;
+            return unique ? { start: own[0]!, end: own[0]! + oldText.length } : null;
+          }
         }
         return { start: s, end: e };
       }

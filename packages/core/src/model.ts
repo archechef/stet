@@ -299,7 +299,9 @@ export const canUndo = (it: Pick<Item, "status" | "resolution">): boolean => it.
  * it, in the same state (its move partners, its linked unit, and the rest of its linked groups
  * decided in the same accept or reject: accepting G1 whole and undoing one of its parts left a
  * \label renamed without its \refs), and for a rejection also the revision requests it sent to the
- * rest of its linked group. A revision request is taken back alone.
+ * rest of its linked group. A part rejected in a decision of its own stays rejected; one accepted
+ * so doesn't stay, since half a move or rename would be left in the paper. A revision request is
+ * taken back alone.
  */
 export function undoneWith(item: Item, look: Lookup): Item[] {
   const out = new Map<string, Item>([[item.id, item]]);
@@ -310,13 +312,23 @@ export function undoneWith(item: Item, look: Lookup): Item[] {
   };
   const same = (it: Item) => it.status === item.status;
   const linked = item.groups.map((gid) => look.group(gid)).filter((g): g is Group => g?.kind === "linked");
-  for (const o of moveOthers(item)) add(o, same);
-  for (const g of linked) for (const m of linkedUnit(g, item.id)) add(m, same);
   const decision = item.history.at(-1)?.decision;
+  // (Records of old versions have no decision: their unit then.)
+  const unit = (it: Item) => {
+    const other = it.history.at(-1)?.decision;
+    return same(it) && (item.status !== "rejected" || !decision || !other || other === decision);
+  };
+  // A revision the reviewer had asked for before the rejection asked again: still asked for.
+  const askedBefore = (it: Item) => it.history.at(-2)?.status === "needs_revision";
+  for (const o of moveOthers(item)) add(o, unit);
+  for (const g of linked) for (const m of linkedUnit(g, item.id)) add(m, unit);
   if (decision)
     for (const g of linked)
       for (const m of g.items)
-        add(m, (it) => it.history.at(-1)?.decision === decision && (same(it) || (item.status === "rejected" && it.status === "needs_revision")));
+        add(
+          m,
+          (it) => it.history.at(-1)?.decision === decision && (same(it) || (item.status === "rejected" && it.status === "needs_revision" && !askedBefore(it))),
+        );
   return [...out.values()];
 }
 

@@ -32,6 +32,11 @@ From the design review of 0.25.0:
 - **A filter says what it hides:** *1 shown · 4 pending* on agents, rounds and files, *1 of 2 shown* on groups, and "3 of these 4 changes are hidden by the filter" in the question before a bulk decision. A linked group, which is otherwise decided without a question, asks while some of it is hidden.
 - **A new agent's row** says what to do next: *no proposals yet: open its folder and give it a small task*.
 
+Fixes from longer fuzzing:
+- **A change of a few words could be made in the wrong sentence.** If you had replaced or deleted its paragraph since, or another paragraph had moved in front of it, accepting could change the same word in other text, where nothing around it fitted. Stet now looks for the words right beside it too: the change goes to its own sentence, or is refused as no longer found.
+- **Paragraphs two agents add at one place** go in one order, and undoing either works. They could go in the other way round, and Undo then refused.
+- **Undoing a rejection took back too much:** another rejection, when two linked changes or the two ends of a move had been rejected one after the other, and a revision you had asked for yourself before a rejection asked for the rest again. Only what that rejection decided is taken back now.
+
 Security, from the audit before 1.0:
 - **Links in place of git's files:** an agent can write its workspace's private git folder. Stet now opens the `HEAD`, `index` and `commondir` files there, and the workspace's `.git`, only as regular files of a sane size: a link is refused, so it can't make Stet take in or change a file elsewhere, and a named pipe can't make it wait forever.
 - **Files Stet merges its own entries into** in an agent's workspace (agent settings) are read the same way, without following links.

@@ -3,11 +3,12 @@
  * decisions must give. Accepting everything gives the agent's text, in any order; rejecting
  * everything leaves the paper as it was; undoing decisions takes it back exactly. Also two agents
  * on one paper, a review base that moves between rounds, Review and Diff snapshots outdated by
- * later decisions, and Jujutsu projects. Seeded: a failure names its seed. `fuzz.perf.ts` runs many seeds (`npm run test:perf`, `FUZZ_SEED=<n>`,
+ * later decisions, every kind of decision mixed with undoing some, and Jujutsu projects. Seeded: a failure names its seed. `fuzz.perf.ts` runs many seeds (`npm run test:perf`, `FUZZ_SEED=<n>`,
  * `FUZZ_N`, `FUZZ_START`); `fuzz.test.ts` a few, and the seeds that found bugs.
  */
 import { execFileSync } from "node:child_process";
-import { type Item, isLive, linkedRest } from "../src/model.js";
+import { anchor, captureContext } from "../src/anchor.js";
+import { type Item, isLive, linkedRest, linkedUnit, moveOthers, undoneWith } from "../src/model.js";
 import { Stet } from "../src/service.js";
 import { fuzzRun, fuzzRng as rng } from "./fuzz-support.js";
 import { git, read, setup, write } from "./helpers.js";
@@ -145,7 +146,7 @@ const jj = (cwd: string, ...args: string[]) =>
 function recorded(stet: Stet, repo: string): Stet {
   const run = fuzzRun();
   if (!run || !process.env.FUZZ_DUMP) return stet;
-  const noted = new Set(["submit", "sync", "accept", "reject", "undo", "undoMany", "setDraft", "saveReview"]);
+  const noted = new Set(["submit", "sync", "accept", "reject", "undo", "undoMany", "setDraft", "saveReview", "requestRevision"]);
   return new Proxy(stet, {
     get(target, key) {
       const value = Reflect.get(target, key, target);
@@ -317,11 +318,18 @@ function refusedCleanly(before: Awaited<ReturnType<typeof state>>, after: Awaite
   return moved.length ? `${moved.map((i) => `${i.id} is ${i.status}`).join(", ")}` : null;
 }
 
-/** A paragraph none of `taken` is in or next to whose text isn't in the paper any more, or null. */
-function untouchedLost(before: string, after: string, taken: Item[]): string | null {
-  const old = before.split("\n");
+/**
+ * A paragraph none of `taken` is in or next to whose text isn't in the paper any more, or null.
+ * (One begun by a sentence accepted where `taken` inserts a paragraph is split there.)
+ */
+function untouchedLost(before: Awaited<ReturnType<typeof state>>, after: string, taken: Item[]): string | null {
+  const old = before.text.split("\n");
   const paragraphs = paragraphLines(old).map((i) => old[i]!);
-  return paragraphs.find((p) => !after.includes(p) && !taken.some((it) => touches(it, [p]))) ?? null;
+  const atOneSpot = (p: string) =>
+    before.items.some(
+      (o) => o.status === "accepted" && !o.oldText && p.includes(o.newText.trim()) && taken.some((it) => !it.oldText && it.range.start === o.range.start),
+    );
+  return paragraphs.find((p) => !after.includes(p) && !taken.some((it) => touches(it, [p])) && !atOneSpot(p)) ?? null;
 }
 
 /**
@@ -354,7 +362,7 @@ async function acceptPending(
       continue;
     }
     const after = await state({ stet, repo });
-    const lost = untouchedLost(before.text, after.text, taken);
+    const lost = untouchedLost(before, after.text, taken);
     if (lost) return `accepting ${ids.join("+")} changed a paragraph it has nothing to do with: ${JSON.stringify(lost)}`;
     if (after.items.some((i) => !ids.includes(i.id) && i.status === "accepted" && before.items.find((b) => b.id === i.id)!.status !== "accepted"))
       return `accepting ${ids.join("+")} accepted other changes too`;
@@ -432,12 +440,22 @@ function reviewerEdit(r: ReturnType<typeof rng>, text: string, n: number): { tex
 }
 
 /** Whether a change is in or next to one of these paragraphs (by its old text or its context). */
-const touches = (it: Item, paragraphs: string[]) =>
-  paragraphs.some(
+const touches = (it: Item, paragraphs: string[]) => {
+  const { before, after } = it.context;
+  const old = it.oldText.trim();
+  // A word says nothing by itself (accepting one in the wrong paragraph passed, which had it too):
+  // with what is next to it on its line.
+  const own =
+    old.length >= 15 || !old
+      ? [old]
+      : [`${before.split("\n").at(-1)!.slice(-8)}${it.oldText}`, `${it.oldText}${after.split("\n")[0]!.slice(0, 8)}`].filter((s) => s !== it.oldText);
+  // A paragraph another accepted change had added a sentence to, replaced but for that.
+  const mostly = (p: string) => p.length > 40 && (it.oldText.includes(p.slice(0, 40)) || it.oldText.includes(p.slice(-40)));
+  return paragraphs.some(
     (p) =>
-      it.oldText.includes(p) ||
-      [it.oldText.trim(), it.context.before.trimEnd().slice(-15), it.context.after.trimStart().slice(0, 15)].some((s) => s.length > 0 && p.includes(s)),
+      it.oldText.includes(p) || mostly(p) || [...own, before.trimEnd().slice(-15), after.trimStart().slice(0, 15)].some((s) => s.length > 0 && p.includes(s)),
   );
+};
 
 const REFUSED = /^\s+(\d+\.\d+): /gm;
 
@@ -627,6 +645,141 @@ export const jujutsuRounds: Scenario = async (seed) => {
   }
 };
 
+/**
+ * Every kind of decision (accept, revision request, and the three ways to reject part of a linked
+ * group) mixed with undoing one or a few of them. An undo takes back exactly what `undoneWith` says
+ * (the panel announces it from that), and nothing else changes state. At the end every decision is
+ * undone, which gives the paper back, and accepting everything then gives the agent's text.
+ */
+export const mixedDecisions: Scenario = async (seed) => {
+  const rd = await round(seed);
+  const { stet, repo, original, agentText, items, done, r } = rd;
+  if (!items.length) return noProposals(seed, done, original, agentText);
+  const order: string[] = [];
+  // Which decision each decided change is of, kept here: what an undo must take back, whatever the rule says.
+  const of = new Map<string, number>();
+  let decisions = 0;
+  const decide = async (what: string, act: () => Promise<unknown>) => {
+    order.push(what);
+    const before = await stet.store.items();
+    await act();
+    decisions++;
+    for (const i of await stet.store.items()) {
+      const was = before.find((b) => b.id === i.id)!;
+      if (i.status !== was.status) of.set(i.id, decisions);
+      // Asked for a revision twice: it stays asked for until that is taken back itself.
+      else if (i.history.length !== was.history.length) of.delete(i.id);
+    }
+  };
+  const undo = async (picked: Item[]): Promise<string | null> => {
+    const ids = picked.map((i) => i.id);
+    const look = await stet.lookup();
+    const told = [...new Set(picked.flatMap((i) => undoneWith(i, look).map((u) => u.id)))].sort().join(", ");
+    // A revision request is taken back alone, a rejection with all it decided, and an accept also
+    // with the changes that can't be accepted without it, if they were accepted later.
+    const all = await stet.store.items();
+    const together = (i: Item) => {
+      if (i.status === "needs_revision") return [i.id];
+      const mates = [...of.keys()].filter((id) => of.get(id) === of.get(i.id));
+      if (i.status === "rejected") return mates;
+      const units = i.groups.map((g) => look.group(g)!).filter((g) => g.kind === "linked");
+      const unit = [...moveOthers(i), ...units.flatMap((g) => linkedUnit(g, i.id))];
+      return [...mates, ...all.filter((o) => unit.includes(o.id) && o.status === "accepted").map((o) => o.id)];
+    };
+    const want = [...new Set(picked.flatMap(together))].sort().join(", ");
+    const before = await state(rd);
+    order.push(`u${ids.join("+")}`);
+    const res = await stet.undoMany(ids);
+    const after = await state(rd);
+    const back = after.items.filter((i) => i.status !== before.items.find((b) => b.id === i.id)!.status).map((i) => i.id);
+    for (const id of back) of.delete(id);
+    const open = new Set(after.items.filter((i) => i.status === "pending").map((i) => i.id));
+    const left = back.filter((id) => !open.has(id));
+    if (left.length) return `undoing ${ids.join(", ")} left ${left.join(", ")} not pending`;
+    const reported = res.reopened.map((i) => i.id).sort();
+    for (const [who, got] of [
+      ["took back", back.sort().join(", ")],
+      ["announced", told],
+      ["reported", reported.join(", ")],
+    ])
+      if (got !== want) return `undoing ${ids.join(", ")} ${who} ${got}, not ${want}`;
+    return null;
+  };
+  const decided = async () => (await stet.store.items()).filter((i) => ["accepted", "rejected", "needs_revision"].includes(i.status));
+  try {
+    for (let n = 0; n < 4 + r.int(12); n++) {
+      const back = await decided();
+      const live = (await stet.store.items()).filter((i) => i.status === "pending");
+      if (back.length && (!live.length || r.chance(0.35))) {
+        const err = await undo([...new Set(Array.from({ length: 1 + r.int(3) }, () => r.pick(back)))]);
+        if (err) return fail(seed, done, err, order);
+        continue;
+      }
+      // Half the time one that is linked: most changes aren't, and the rules are about those.
+      const look = await stet.lookup();
+      const linked = live.filter((i) => linkedRest([i.id], look).length);
+      const it = r.pick(linked.length && r.chance(0.5) ? linked : live);
+      const kind = r.int(5);
+      if (kind <= 1) {
+        const ids = await withLinked(stet, it.id);
+        await decide(`a${ids.join("+")}`, () => stet.accept(ids, { commit: false }));
+      } else if (kind === 2) await decide(`v${it.id}`, () => stet.requestRevision(it.id, "please"));
+      else {
+        const mode = r.pick(["all", "revise-rest", "only"] as const);
+        await decide(`r(${mode})${it.id}`, () => stet.reject([it.id], { mode }));
+      }
+    }
+    for (let guard = 0; guard < 500; guard++) {
+      const back = await decided();
+      if (!back.length) break;
+      const err = await undo([r.pick(back)]);
+      if (err) return fail(seed, done, err, order);
+    }
+    if (read(repo, "main.tex") !== original) return fail(seed, done, `undo: text differs ${firstDiff(read(repo, "main.tex"), original)}`, order);
+    order.push("a*");
+    await stet.accept(
+      items.map((i) => i.id),
+      { commit: false },
+    );
+    return read(repo, "main.tex") === agentText
+      ? null
+      : fail(seed, done, `accepted again: text differs ${firstDiff(read(repo, "main.tex"), agentText)}`, order);
+  } catch (e: any) {
+    return fail(seed, done, e.message.split("\n")[0], order);
+  }
+};
+
+/**
+ * Where a word's change is found after the reviewer moved, added, deleted and reworded text
+ * (`anchor`, no project needed): in its own sentence, known by its number, or nowhere (also when
+ * that was deleted).
+ */
+export const wordPlaces: Scenario = async (seed) => {
+  const r = rng(seed);
+  const secs = paper(r);
+  const ref = render(secs);
+  const done: string[] = [];
+  const target = agentVersion(r, secs, { n: 0 }, done);
+  /** The number of the sentence holding `at`. */
+  const sentenceAt = (text: string, at: number) => /^[^\n]*?(?<= )(\d+)\. ?/.exec(text.slice(at).replace(/\$[^$\n]*\$/g, (m) => "x".repeat(m.length)))?.[1];
+  for (const m of ref.matchAll(/(?<= )[a-z]+(?= )/g)) {
+    const [start, end] = [m.index, m.index + m[0].length];
+    const own = sentenceAt(ref, start);
+    if (!own || !WORDS.includes(m[0])) continue;
+    const span = anchor({ oldText: m[0], newText: "", range: { start, end }, context: captureContext(ref, start, end) }, target, ref);
+    const found = span && sentenceAt(target, span.start);
+    // (The papers have few words: the same ones right beside it in another sentence are chance.)
+    const alike = span && (target.slice(0, span.start).endsWith(ref.slice(start - 12, start)) || target.startsWith(ref.slice(end, end + 12), span.end));
+    if (span && found !== own && !alike)
+      return fail(
+        seed,
+        done,
+        `${JSON.stringify(m[0])} of sentence ${own} (${JSON.stringify(ref.slice(start - 25, end + 25))}) was found in sentence ${found} (${JSON.stringify(target.slice(span.start - 25, span.end + 25))})`,
+      );
+  }
+  return null;
+};
+
 /** Scenarios that need `jj` ({@link hasJj}). */
 export const JJ_SCENARIOS: [string, Scenario][] = [["a Jujutsu project: accepting with some commits, or deciding and undoing everything", jujutsuRounds]];
 
@@ -638,4 +791,6 @@ export const SCENARIOS: [string, Scenario][] = [
   ["two agents on one paper: the first's text, the second's changes accepted or stale, all undone", twoAgents],
   ["a review base that moves between rounds: accepting everything gives the agent's text", movingBase],
   ["outdated Review and Diff snapshots are refused and overwrite nothing", staleSnapshots],
+  ["every kind of decision and undo mixed: an undo takes back what it announces", mixedDecisions],
+  ["a word's change is found in its own sentence after other edits, or not at all", wordPlaces],
 ];

@@ -278,6 +278,66 @@ describe("undo after deciding a linked group (test report v0.14, D2)", () => {
   });
 });
 
+describe("undo of linked changes rejected one at a time (found by the mixed decisions of fuzz.ts)", () => {
+  const linked = async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "main.tex", "the problem", "the task");
+    edit(wt, "main.tex", "$a+b=c$", "$a+b=d$");
+    const { items } = await stet.submit("a", {
+      title: "together",
+      groups: [{ kind: "linked", reason: "test of linked groups", title: "both", where: ["main.tex:4", "main.tex:8"] }],
+    });
+    return { stet, ids: items.map((i) => i.id) };
+  };
+  const moved = async () => {
+    const [a, b, c] = [
+      "The first paragraph states the aim of the paper.",
+      "The second one explains the method in detail.",
+      "The third one closes with the results.",
+    ];
+    const { stet } = await setup({ "main.tex": `${a}\n\n${b}\n\n${c}\n` });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "main.tex", `${b}\n\n${c}\n\n${a}\n`);
+    const { items } = await stet.submit("a", { title: "move" });
+    expect(items.map((i) => !!i.move)).toEqual([true, true]);
+    return { stet, ids: items.map((i) => i.id) };
+  };
+  for (const [what, made] of [
+    ["a linked group", linked],
+    ["a move", moved],
+  ] as const)
+    for (const [which, k] of [
+      ["first", 0],
+      ["last", 1],
+    ] as const)
+      it(`${what}: undoing the ${which} rejection leaves the other rejected`, async () => {
+        const { stet, ids } = await made();
+        await stet.reject([ids[0]!], { mode: "only" });
+        await stet.reject([ids[1]!], { mode: "only" });
+        const r = await stet.undo(ids[k]!);
+        expect(r.reopened.map((i) => i.id)).toEqual([ids[k]]);
+        expect((await stet.getItem(ids[1 - k]!))!.status).toBe("rejected");
+        await stet.undo(ids[1 - k]!);
+        expect((await stet.listItems()).map((i) => i.status)).toEqual(["pending", "pending"]);
+      });
+
+  it("leaves a revision you had asked for before the rejection asked for it again", async () => {
+    const { stet, ids } = await linked();
+    await stet.requestRevision(ids[1]!, "Shorter, please.");
+    await stet.reject([ids[0]!], { mode: "revise-rest" });
+    expect((await stet.undo(ids[0]!)).reopened.map((i) => i.id)).toEqual([ids[0]]);
+    expect((await stet.getItem(ids[1]!))!.status).toBe("needs_revision");
+    expect((await stet.undo(ids[1]!)).reopened.map((i) => i.id)).toEqual([ids[1]]); // and is taken back on its own
+  });
+
+  it("rejected together, they are still undone together", async () => {
+    const { stet, ids } = await linked();
+    await stet.reject([ids[0]!], { mode: "all" });
+    expect((await stet.undo(ids[1]!)).reopened.map((i) => i.id).sort()).toEqual([...ids].sort());
+  });
+});
+
 describe("undo after editing an accepted change (test report v0.16, D1)", () => {
   it("refuses instead of reverting another accepted change with the same words", async () => {
     const { stet, repo } = await setup({ "main.tex": LINES });
