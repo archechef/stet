@@ -38,6 +38,7 @@ import {
   chooseTarget,
   commandTarget,
   filterFor,
+  firstRounds,
   isCancelled,
   type PanelFilter,
   projectOfQuery,
@@ -48,6 +49,7 @@ import {
 import { inPreviewCache, PreviewPanel, previewPlace } from "./preview.js";
 import { isRendered, PreviewCommands } from "./previews.js";
 import { Project } from "./project.js";
+import { LastReviewed } from "./resume.js";
 import { REVIEW_SCHEME, ReviewFiles, type ReviewHost } from "./review.js";
 import { itemLabel, statusView } from "./rows.js";
 import { cliCommand, installCli, isManaged } from "./runtime.js";
@@ -94,6 +96,7 @@ export class StetExtension implements Host, vscode.Disposable {
   readonly panel = new ReviewTree(this);
   readonly replies = new UnreadReplies(this);
   readonly undos = new UndoStack(this);
+  readonly last: LastReviewed;
   readonly previews = new PreviewCommands(this);
   readonly setupWizard = new SetupWizard(this);
   readonly reviewing = new ReviewCommands(this);
@@ -130,6 +133,7 @@ export class StetExtension implements Host, vscode.Disposable {
 
   constructor(readonly ctx: vscode.ExtensionContext) {
     this.replies.seen = { ...(ctx.workspaceState.get<Record<string, number>>(UnreadReplies.SEEN) ?? {}) };
+    this.last = new LastReviewed(this);
     this.locator = new Locator(this);
     const host: ReviewHost = {
       project: (key) => this.projects.get(key),
@@ -171,10 +175,15 @@ export class StetExtension implements Host, vscode.Disposable {
       this.panel.historyChanged,
       this.status,
       this.undos.undoButton,
+      this.replies.button,
       this.output,
       this.tree.onDidChangeSelection((e) => {
         const el = e.selection[0];
-        if (e.selection.length === 1 && el?.node?.type === "item" && isLiveItem(el.node.item)) void this.navigation.showItem(el, true);
+        if (e.selection.length === 1 && el?.node?.type === "item" && isLiveItem(el.node.item) && !this.panel.selectedByStet(el))
+          void this.navigation.showItem(el, true);
+      }),
+      this.tree.onDidChangeVisibility((e) => {
+        if (e.visible) void this.panel.shown().catch((err) => warn("Showing the first proposal", err));
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.discover()),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -225,7 +234,7 @@ export class StetExtension implements Host, vscode.Disposable {
       // Which the user chose last, a change in the panel or a place in a file: commands from the
       // palette act on that one.
       this.tree.onDidChangeSelection((e) => {
-        this.lastPick = "panel";
+        if (!this.panel.selectedByStet(e.selection[0])?.keepPick) this.lastPick = "panel";
         if (e.selection[0]) this.panel.lastSelected = e.selection[0];
       }),
       // The preview follows the change under the cursor while it is open.
@@ -242,6 +251,8 @@ export class StetExtension implements Host, vscode.Disposable {
       }),
       vscode.workspace.onDidSaveTextDocument((d) => this.projectFor(d.uri)?.scheduleChecks()),
     );
+    const ages = setInterval(() => this.panel.refreshAges(), 5 * 60_000);
+    this.disposables.push(new vscode.Disposable(() => clearInterval(ages)));
   }
 
   // -------------------------------------------------------------------------
@@ -461,7 +472,11 @@ export class StetExtension implements Host, vscode.Disposable {
       this.status.tooltip = view.tooltip;
       this.status.accessibilityInformation = { label: view.spoken, role: "button" };
       this.status.show();
-    } else this.status.hide();
+      this.replies.showButton(fresh);
+    } else {
+      this.status.hide();
+      this.replies.showButton(0);
+    }
     const context: [string, boolean][] = [
       ["stet.active", all.length > 0],
       ["stet.previews", [...this.projects.values()].some((p) => !this.previews.noPreviews.has(foldPath(p.mainPath)))],
@@ -472,18 +487,18 @@ export class StetExtension implements Host, vscode.Disposable {
       ["stet.openNotes", snaps.some((s) => s.notes.some((n) => n.state === "open"))],
     ];
     await Promise.all(context.map(([k, v]) => vscode.commands.executeCommand("setContext", k, v)));
-    this.prebuildNewRounds();
+    this.newRounds();
   }
 
   /** The rounds of each project seen so far, by project key: to tell when a new one arrives. */
   private readonly seenRounds = new Map<string, Set<string>>();
 
   /**
-   * A round that just arrived: build the PDF previews of its first changes, in the panel's order,
-   * after whatever the reviewer asked for (setting stet.previewsAhead). Not for the rounds there
-   * when the window opens.
+   * Rounds that just arrived, not those there when the window opens: an agent's first one is shown
+   * in the list, and the PDF previews of the first changes are built, in the panel's order, after
+   * whatever the reviewer asked for (setting stet.previewsAhead).
    */
-  private prebuildNewRounds(): void {
+  private newRounds(): void {
     const ahead = setting("previewsAhead");
     for (const p of this.projects.values()) {
       if (!p.loaded) continue;
@@ -492,6 +507,8 @@ export class StetExtension implements Host, vscode.Disposable {
       const seen = this.seenRounds.get(key);
       this.seenRounds.set(key, new Set(ids));
       const fresh = seen ? ids.filter((id) => !seen.has(id)) : [];
+      const first = firstRounds(p.snapshot.changesets, fresh);
+      if (first.length) void this.panel.showFirst(p, first).catch((e) => warn("Showing the first proposal", e));
       if (!fresh.length || !ahead || previewPlace() === "off") continue;
       const wanted = this.panel
         .itemsInOrder()
@@ -545,6 +562,20 @@ export class StetExtension implements Host, vscode.Disposable {
     const key = `${el.project.mainPath}|${el.node.agent.id}|${el.node.file}`;
     this.olderShown.set(key, (this.olderShown.get(key) ?? 0) + el.node.rounds);
     this.panel.historyChanged.fire(undefined);
+  }
+
+  /** Select a decided change in the History view, opening it; not one among rounds it doesn't show (stet.historyRoundsPerFile). */
+  async revealInHistory(item: Item, project: Project): Promise<void> {
+    const find = (el?: El): El | undefined => {
+      for (const c of this.panel.childrenOf(el, "history")) {
+        if (c.project !== project) continue;
+        const hit = c.node?.type === "item" ? (c.node.item.id === item.id ? c : undefined) : find(c);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    const el = find();
+    if (el) await this.history.reveal(el, { select: true, focus: false }).then(undefined, (e: unknown) => warn("Showing a change in History", e));
   }
 
   allProjects(): Project[] {
@@ -899,7 +930,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<TestApi> {
   reg("stet.rejectFile", (a) => ext.reviewing.decideFile("Reject", a));
   reg("stet.refresh", () => ext.refresh());
   reg("stet.doctor", () => ext.doctor());
-  reg("stet.finishReview", () => ext.reviewing.finishReview());
+  reg("stet.finishReview", (a) => ext.reviewing.finishReview(a));
+  reg("stet.showReplies", () => ext.replies.show());
+  reg("stet.resumeReview", () => ext.last.resume());
   reg("stet.shareEdits", () => ext.reviewing.shareEdits());
   reg("stet.toggleHighlight", () => ext.view.setHighlight(!ext.view.highlighted()));
   reg("stet.highlightOn", () => ext.view.setHighlight(true));

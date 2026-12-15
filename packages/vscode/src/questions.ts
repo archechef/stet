@@ -92,10 +92,14 @@ export function archiveChoices(unsubmitted: number | null): { keep: string; del:
 /**
  * The question to ask before deciding several changes at once, or null to go ahead. A round
  * always asks; a group or part asks unless it is linked (its changes must go together anyway).
- * Shift+A asked for a round only, and Shift+R never did.
+ * Shift+A asked for a round only, and Shift+R never did. `hidden`: how many of them a filter hides
+ * (`hiddenText`); then a linked group asks too.
  */
-export function bulkQuestion(verb: "Accept" | "Reject", s: { count: number; what: string; changeset: boolean; linked: boolean }): string | null {
-  if (s.count < 2 || (s.linked && !s.changeset)) return null;
+export function bulkQuestion(
+  verb: "Accept" | "Reject",
+  s: { count: number; what: string; changeset: boolean; linked: boolean; hidden?: number },
+): string | null {
+  if (s.count < 2 || (s.linked && !s.changeset && !s.hidden)) return null;
   return `${verb} all ${s.count} changes of ${s.what}?`;
 }
 
@@ -169,11 +173,49 @@ export function offerContrastStyle(s: { highContrast: boolean; inProject: boolea
 }
 
 /**
- * What a failed accept offers instead: Reject… and Revise… when the one change accepted can't be
+ * What a failed accept offers instead: Reject… and Request revision… when the one change accepted can't be
  * found in your file any more, as its More… list does; nothing for other failures.
  */
 export function failedAcceptActions(ids: readonly string[], e: unknown): string[] {
-  return ids.length === 1 && e instanceof StetError && e.lost.includes(ids[0]!) ? ["Reject…", "Revise…"] : [];
+  return ids.length === 1 && e instanceof StetError && e.lost.includes(ids[0]!) ? ["Reject…", "Request revision…"] : [];
+}
+
+/**
+ * The title of the reason box for a rejection: what it rejects, as chosen just before. For *Reject
+ * all 2* of a linked group it said "Reject 2.1", and Enter rejected both (usability review v0.25.0).
+ * `own`: the change, with the rest of its move; `rest`: what it is linked with.
+ */
+export function rejectTitle(own: readonly string[], rest: readonly string[], mode?: "all" | "revise-rest" | "only"): string {
+  const one = `Reject ${own.join(" + ")}`;
+  if (mode === "all") return `Reject ${own.length + rest.length} linked changes (${listIds([...own, ...rest])})`;
+  if (mode === "revise-rest") return `${one} and request a revision of the rest (${listIds(rest)})`;
+  if (mode === "only") return `Reject only ${own.join(" + ")}`;
+  return one;
+}
+
+/** The same for several changes selected: with the `rest` linked with them, or only them. */
+export function rejectManyTitle(count: number, rest: number, mode?: "all" | "only"): string {
+  if (mode === "all") return `Reject the ${count} selected changes and the ${rest} linked with them`;
+  return mode === "only" ? `Reject only the ${count} selected changes` : `Reject ${plural(count, "change")}`;
+}
+
+/** Up to five ids, then how many more. */
+const listIds = (ids: readonly string[]): string => (ids.length > 6 ? `${ids.slice(0, 5).join(", ")} and ${ids.length - 5} more` : ids.join(", "));
+
+/** What a filter hides of the `count` changes about to be decided, or "": "3 of these 4 changes are hidden by the filter." */
+export function hiddenText(hidden: number, count: number): string {
+  if (!hidden) return "";
+  if (hidden === count) return count === 1 ? "This change is hidden by the filter." : `All ${count} are hidden by the filter.`;
+  return `${hidden} of these ${count} changes ${hidden === 1 ? "is" : "are"} hidden by the filter.`;
+}
+
+/**
+ * What an undo did: the changes it reopened, and those pending again because the accept had made
+ * them out of date. Both Undos say it: the panel's left the second part out, and the list grew
+ * without a word (usability review v0.25.0).
+ */
+export function undidText(what: string, ids: readonly string[], restored: readonly string[], where = ""): string {
+  return `$(discard) Undid the ${what} of ${[...new Set(ids)].join(", ")}${where}${restored.length ? `; ${[...new Set(restored)].join(", ")} pending again too` : ""}`;
 }
 
 /** *Resolve all notes*: how many, and for which agents; they can be reopened from History. */

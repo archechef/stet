@@ -30,7 +30,7 @@ import {
 import { NOTIFY_PICKS } from "./common.js";
 import { itemMarkdown } from "./markdown.js";
 import { behindAgents, type Node, type TreeModel } from "./model.js";
-import { esc, fence, fitLabel, STATUS_TEXT } from "./text.js";
+import { ago, esc, fence, fitLabel, STATUS_TEXT } from "./text.js";
 
 /** How a change is numbered in the panel: 3 for 12.3 (its round shows 12), the full id for old ones. */
 export const shortId = (id: string): string => String(numberInRound(id) ?? id);
@@ -84,7 +84,7 @@ export function groupLabel(g: Group): string {
   return g.title;
 }
 
-export function groupDescription(g: Group, shown: number, move = false): string {
+export function groupDescription(g: Group, shown: number | string, move = false): string {
   if (move) return g.state === "broken" ? "move · broken" : "move";
   const parts = [g.kind === "linked" ? "linked" : g.kind];
   if (g.parts) parts.push(`${g.parts.length} parts`);
@@ -198,7 +198,8 @@ export function itemRow(
 
 /**
  * The status bar item: counts as icons, and the same in words for its tooltip and for screen
- * readers, which would read the icons' numbers alone as "3 2".
+ * readers, which would read the icons' numbers alone as "3 2". New replies have a button of their
+ * own beside it, which goes to them (unread.ts).
  */
 export function statusView(s: {
   pending: number;
@@ -214,7 +215,6 @@ export function statusView(s: {
 }): { text: string; tooltip: string; spoken: string } {
   const text =
     `$(checklist) ${s.pending}` +
-    (s.unread ? ` $(comment-unresolved) ${s.unread}` : "") +
     (s.uncommitted ? ` $(git-commit) ${s.uncommitted}` : "") +
     (s.behind.length ? " $(sync)" : "") +
     (s.unshared.length ? " $(cloud-upload)" : "") +
@@ -236,16 +236,19 @@ export function statusView(s: {
  * (`test/menus.test.ts` checks every clause against these):
  * - `agent.active.notify-<now|batched|off>`, `agent.archived`
  * - `note.open`, `note.resolved`
+ * - `commit` (the row that starts Finish review)
  * - `changeset.live`, `changeset.done` (live: it has changes waiting)
  * - `group.live.<kind>`, `group.done.<kind>` (kind: linked, related, atomic)
  * - `part.live`, `part.done`
  * - `item.live.<kind>[.pdf|.rendered]`, `item.done.<kind>[.pdf][.undo]` (kind: the item's; `.pdf`: it
  *   has a PDF preview; `.rendered`: VS Code renders it; `.undo`: its decision can still be undone)
  * - `file.live`, `file.live.whole`, `file.done` (grouped by file; live: it has changes waiting; whole: only
- *   whole-file ones, an added or renamed file, say, so there is nothing for *Review file*), `older` (History's older rounds of a file)
+ *   whole-file ones, an added or renamed file, say, so there is nothing for *Diff whole file*), `older` (History's older rounds of a file)
  */
 export function contextValueOf(node: Node, model: TreeModel): string {
   switch (node.type) {
+    case "commit":
+      return "commit";
     case "agent":
       return node.agent.state === "active" ? `agent.active.notify-${notifyMode(node.agent)}` : "agent.archived";
     case "note":
@@ -302,18 +305,43 @@ export interface RowView {
 
 /**
  * What the row of `node` shows. `history`: in History; `unread`: replies not read yet (its own, or
- * its agent's); `place`: where a change is in the working file (changes only).
+ * its agent's); `place`: where a change is in the working file (changes only); `now`: the time, for
+ * how long ago a round came.
  */
-export function rowView(node: Node, model: TreeModel, f: { history: boolean; unread: number; place?: { line: number; found: boolean } }): RowView {
+export function rowView(
+  node: Node,
+  model: TreeModel,
+  f: { history: boolean; unread: number; place?: { line: number; found: boolean }; now?: number },
+): RowView {
   const { history } = f;
   const snap = model.snap;
   const contextValue = contextValueOf(node, model);
   switch (node.type) {
+    case "commit": {
+      const revising = snap.items.filter((i) => i.status === "needs_revision").length;
+      return {
+        label: `${node.accepted} accepted · Commit accepted changes…`,
+        // Work for the agent, not for you: it doesn't hold the commit back.
+        description: revising ? `${revising} awaiting revision` : "",
+        tooltip:
+          `Nothing is waiting for your decision. **Finish review** commits what you accepted: ${esc(listed(snap.uncommitted.map((i) => i.id)))}. ` +
+          "It shows the files and asks first.",
+        icon: { id: "git-commit" },
+        contextValue,
+        expand: "none",
+      };
+    }
     case "agent": {
       const a = node.agent;
       // An agent that hasn't proposed anything yet says what to do, not "0 pending".
       const fresh = !history && a.state === "active" && !snap.changesets.some((c) => c.agent === a.id);
-      const parts = [history ? model.outcome((i) => i.agent === a.id) : fresh ? "no proposals yet" : model.openText((i) => i.agent === a.id)];
+      const parts = [
+        history
+          ? model.outcome((i) => i.agent === a.id)
+          : fresh
+            ? "no proposals yet: open its folder and give it a small task"
+            : model.openText((i) => i.agent === a.id),
+      ];
       const behind = behindAgents(snap).includes(a.id);
       if (behind) parts.push("behind your text");
       if (a.state === "archived") parts.push("archived");
@@ -373,7 +401,10 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
       const cs = node.changeset;
       return {
         label: roundLabel(cs),
-        description: history ? model.outcome((i) => i.changeset === cs.id) : model.openText((i) => i.changeset === cs.id),
+        // When it came: rounds of several agents could not be told apart by age (usability review v0.25.0).
+        description: [history ? model.outcome((i) => i.changeset === cs.id) : model.openText((i) => i.changeset === cs.id), ago(cs.submittedAt, f.now)]
+          .filter(Boolean)
+          .join(" · "),
         tooltip: `**Round ${roundOf(cs.id)}** (${cs.id}) ${esc(cs.title)}\n\n${cs.stetNote ? `⚠ ${esc(cs.stetNote)}\n\n` : ""}${esc(cs.rationale)}\n\n*${new Date(cs.submittedAt).toLocaleString()}*`,
         icon: { id: "layers" },
         contextValue,
@@ -412,7 +443,7 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
       const move = model.isMove(g);
       return {
         label: groupLabel(g),
-        description: groupDescription(g, model.members(g).length, move),
+        description: groupDescription(g, model.countText(model.members(g)), move),
         tooltip:
           `**${g.id}** ${g.kind}${g.source === "auto" ? " (detected by Stet)" : ""}: ${esc(g.title)}` +
           (g.rationale ? `\n\n${esc(g.rationale)}` : "") +
@@ -435,7 +466,7 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
       const members = model.partMembers(g, node.index);
       return {
         label: partLabel(g, node.index),
-        description: history ? model.outcome((i) => members.includes(i)) : `${members.length}`,
+        description: history ? model.outcome((i) => members.includes(i)) : model.countText(members),
         tooltip:
           `**${partId(g.id, node.index)}** part ${node.index + 1} of ${g.parts?.length ?? 1} of ${g.id} “${esc(g.title)}”` +
           "\n\nAccept or reject this part on its own: the document still compiles without the other parts, " +
@@ -451,7 +482,7 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
       return {
         label: row.label,
         description: row.description,
-        tooltip: (row.lost ? `⚠ **${LOST_TEXT}.** ${LOST_NEXT}\n\n` : "") + itemMarkdown(it, model),
+        tooltip: (row.lost ? `⚠ **${LOST_TEXT}.** ${LOST_NEXT}\n\n` : "") + itemMarkdown(it, model) + (history ? undoNote(it, model) : ""),
         icon: row.lost
           ? { id: "warning", color: "problemsWarningIcon.foreground" }
           : f.unread
@@ -464,6 +495,17 @@ export function rowView(node: Node, model: TreeModel, f: { history: boolean; unr
     }
   }
 }
+
+/** What the ↶ button of a change in History takes back, when that is more than the change. */
+function undoNote(it: Item, model: TreeModel): string {
+  const all = canUndo(it) ? model.undoneWith(it) : [];
+  return all.length > 1
+    ? `\n\n↶ *Undo* takes back the whole linked ${it.status === "accepted" ? "accept" : "rejection"}: ${esc(listed(all.map((i) => i.id)))}.`
+    : "";
+}
+
+/** Ids in a tooltip: the first twelve, and how many more. */
+const listed = (ids: string[]): string => (ids.length > 12 ? `${ids.slice(0, 12).join(", ")} and ${ids.length - 12} more` : ids.join(", "));
 
 /** A change's icon by its status (and, while pending, its kind). */
 function itemIcon(it: Item): RowIcon {

@@ -941,6 +941,15 @@ The store cached its records only while an operation held the lock, so each relo
 - **Agents:** one inline icon (notifications, showing their state); *Notify now* is a button in that checklist and in the context menu.
 - Tests: integration suite (CodeLens set, Ctrl+. list, hover links, highlight toggle, new commands).
 
+### Design review of 0.25.0 (2026-12-15)
+- **Names:** *Request revision…*, *Diff this change*, *Diff whole file* (titles only; `stet.revise`, `stet.showDiff` and `stet.reviewFile` keep their ids and keys). Decided with the user, as were all the changes in this section that add or move something.
+- **Staying in the diff:** `ReviewTree.decide` asks before the decision whether the diff in front is the decided change's own (`Navigation.showsDiffOf`); then the next change of the same file opens with `showNextDiff`. The whole file's diff is not one change's: from there the next change opens in its file, as before.
+- **Rows Stet selects itself** (`ReviewTree.select`): selecting a row by hand opens the change in its file, which arrived a moment later and replaced the diff. A selection Stet made is recognised (`selectedByStet`) and ignored.
+- **An agent's first round** (`firstRounds`, `showFirst`): the list opens down to its first change. With another open change selected it isn't selected, as the next key would decide it; with the list out of view it waits for that, rather than switching the sidebar.
+- **The commit row** is a node of the tree (`type: "commit"`), there while no change is `pending` and something is uncommitted. `needs_revision` is the agent's work and doesn't hold it back.
+- **What an undo takes back** is one rule in core, `undoneWith`, used by the undo itself and by the texts that announce it.
+- **Resuming** (`resume.ts`): filter and last change in `workspaceState`. The filter isn't restored by itself, so new work is seen first.
+
 ### Rounds and history (2026-10-21)
 - **Ids:** with hundreds of changes the global numbering (S412) got long and the panel crowded. A round is one submission (changeset `C12` → round 12); new items are `<round>.<n>` (`12.3`), numbered at submit; a merged (atomic) item gets the next free number of its round. Old `S` ids stay valid; `compareItemIds` sorts both (old first). Ids stay plain strings for the store, CLI and MCP (`SAFE_ID` already allows dots; the CLI and MCP tell groups and rounds apart by their `G`/`C` prefix).
 - **Panel:** rounds are labelled "Round 12: title", changes by their number within the round (`shortId`); full ids appear in CodeLens, hovers and messages.

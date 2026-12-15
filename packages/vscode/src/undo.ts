@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { announce } from "./announce.js";
 import type { StetExtension } from "./extension.js";
 import type { Project } from "./project.js";
+import { undidText } from "./questions.js";
 
 /** How many decisions *Undo* can go back. */
 const UNDO_DEPTH = 50;
@@ -18,19 +19,20 @@ export class UndoStack {
   readonly undoButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
 
   /** Decisions made in this window, latest last, for *Undo* (`u`): one per press, back to the oldest. */
-  private decisions: { project: Project; ids: string[]; what: Decision; decisions: Record<string, string> }[] = [];
+  private decisions: { project: Project; ids: string[]; what: Decision; decisions: Record<string, string>; revising: string[] }[] = [];
   private undoTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * Remember a decision for *Undo* (`u` in the panel), and offer the button for a few seconds.
    * `items`: as the decision left them, with the decision's id in their history: Undo takes back
-   * that decision only, not a later one made in the CLI or another window.
+   * that decision only, not a later one made in the CLI or another window. `revising`: the linked
+   * changes a rejection asked the agent to revise, which Undo takes back with it.
    */
-  noteDecision(p: Project, items: readonly Pick<Item, "id" | "history">[], what: Decision): void {
+  noteDecision(p: Project, items: readonly Pick<Item, "id" | "history">[], what: Decision, revising: string[] = []): void {
     if (!items.length) return;
     const ids = items.map((i) => i.id);
     const decisions = Object.fromEntries(items.flatMap((i) => (i.history.at(-1)?.decision ? [[i.id, i.history.at(-1)!.decision!]] : [])));
-    this.decisions.push({ project: p, ids, what, decisions });
+    this.decisions.push({ project: p, ids, what, decisions, revising });
     if (this.decisions.length > UNDO_DEPTH) this.decisions.shift();
     this.showUndo();
   }
@@ -42,7 +44,7 @@ export class UndoStack {
     const d = this.decisions.at(-1);
     if (!d) return void this.undoButton.hide();
     // Ids repeat across projects: which project's 1.1 (follow-up testing cdb7007).
-    const label = `Undo the ${d.what} of ${d.ids.length > 3 ? `${d.ids.length} changes` : d.ids.join(", ")}${this.ext.replies.inWhich(d.project)}`;
+    const label = `Undo the ${d.what} of ${d.ids.length > 3 ? `${d.ids.length} changes` : d.ids.join(", ")}${d.revising.length ? `, and the revision request for ${d.revising.join(", ")}` : ""}${this.ext.replies.inWhich(d.project)}`;
     this.undoButton.text = `$(discard) Undo`;
     this.undoButton.tooltip = `${label} (u in the Stet panel)`;
     this.undoButton.accessibilityInformation = { label, role: "button" };
@@ -74,6 +76,7 @@ export class UndoStack {
       );
     const state: Record<Decision, string> = { accept: "accepted", rejection: "rejected", "revision request": "needs_revision" };
     const undone: string[] = [];
+    const restored: string[] = [];
     let settled = false;
     await this.ext.run(d.project, async () => {
       const todo: string[] = [];
@@ -100,13 +103,14 @@ export class UndoStack {
           () => d.project.stet.undoMany(todo, { decisions: d.decisions }),
         );
         undone.push(...r.reopened.map((i) => i.id));
+        restored.push(...r.restored.map((i) => i.id));
       }
       settled = true;
     });
     if (settled) this.decisions = this.decisions.filter((x) => x !== d);
     void vscode.commands.executeCommand("setContext", "stet.canUndo", this.decisions.length > 0);
     if (!settled) return; // it said why; the same decision is next again
-    if (undone.length) announce(`$(discard) Undid the ${d.what} of ${[...new Set(undone)].join(", ")}${this.ext.replies.inWhich(d.project)}`, 5000);
+    if (undone.length) announce(undidText(d.what, undone, restored, this.ext.replies.inWhich(d.project)), 5000);
     else announce(`$(info) The ${d.what} of ${d.ids.join(", ")}${this.ext.replies.inWhich(d.project)} was already undone or decided again`, 5000);
   }
 
@@ -123,11 +127,8 @@ export class UndoStack {
     });
     if (r) {
       const what = item.status === "accepted" ? "accept" : item.status === "needs_revision" ? "revision request" : "rejection";
-      announce(
-        `$(discard) Undid the ${what} of ${r.reopened.map((i) => i.id).join(", ")}${this.ext.replies.inWhich(p)}` +
-          (r.restored.length ? `; ${r.restored.map((i) => i.id).join(", ")} pending again too` : ""),
-        5000,
-      );
+      const ids = (xs: Item[]) => xs.map((i) => i.id);
+      announce(undidText(what, ids(r.reopened), ids(r.restored), this.ext.replies.inWhich(p)), 5000);
     }
   }
 }

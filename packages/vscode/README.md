@@ -77,7 +77,7 @@ The changes appear in your VS Code window:
 
 ### 5. Finish
 
-Click **Finish review** ⑤ when you are done.
+Click **Finish review** ⑤ when you are done, or **Commit accepted changes…** at the top of the list, shown once nothing is waiting for you.
 
 Stet keeps its own records inside the project's hidden `.git/stet/` folder. They are never shared, so Overleaf and your co-authors don't see them.
 
@@ -102,18 +102,18 @@ Each change is shown in your file: the old text struck through in red, the new t
 | **Accept** | `a` | Applies the change to your file. Linked changes are accepted together (*Accept all 3 linked*). |
 | **Reject…** | `r` | You can give a reason. The agent won't suggest it again. |
 | **Edit & accept…** | `e` | Change the wording, then accept it, or save it and decide later (Ctrl+S in its editor). The agent sees your version and adapts. |
-| **Revise…** | `v` | Tell the agent what to do differently; it sends a new version. |
+| **Request revision…** | `v` | Tell the agent what to do differently; it sends a new version. |
 | **Comment…** | `c` | A message about the change; the agent can reply. |
-| **Diff** | `d` | Your file without and with the change, side by side (a *diff*). You can type in it. |
+| **Diff this change** | `d` | Your file without and with the change, side by side (a *diff*). You can type in it. |
 | **PDF preview** | `p` | The compiled page with the change, after and before. |
-| **Review file** | `f` | The same side-by-side view with all pending changes of the file. |
+| **Diff whole file** | `f` | The same side-by-side view with all pending changes of the file. |
 | **Undo** | `u` | Takes back a decision: the change is pending again. |
 | **More…** | `.` | Every action on the change. |
 | **Next / previous** | `j` / `k` | Moves through the changes and shows each in the editor. |
 
 After each decision Stet moves on to the next change, so a review takes one key per change.
 
-**Review file** shows your file next to the same file with all its pending changes applied, with real line breaks. Type in the right side to reword proposals: saving keeps your wording, and the changes stay pending until you accept them. Each change has the same actions there as in your file. **Diff** opens the same view for one change.
+**Diff whole file** shows your file next to the same file with all its pending changes applied, with real line breaks. Type in the right side to reword proposals: saving keeps your wording, and the changes stay pending until you accept them. Each change has the same actions there as in your file. **Diff this change** opens the same view for one change; deciding there goes on to the next change of the file in the same view.
 
 **Groups.** 🔗 *Linked* changes only work together, like renaming a label and every reference to it; large linked groups come in parts you can accept one at a time. ▣ *Related* changes are about the same topic and can be decided in one go (`Shift+A` / `Shift+R`).
 

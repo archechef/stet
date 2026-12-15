@@ -150,7 +150,7 @@ exports.run = async function run() {
         const ours = fixes.map((f) => f.title).filter((t) => t.startsWith(`Stet ${fx.items[0]}:`));
         check(
           "Ctrl+. in a change lists its actions",
-          ours.length >= 6 && ours[0] === `Stet ${fx.items[0]}: Accept` && ours.includes(`Stet ${fx.items[0]}: Review file`),
+          ours.length >= 6 && ours[0] === `Stet ${fx.items[0]}: Accept` && ours.includes(`Stet ${fx.items[0]}: Diff whole file`),
           JSON.stringify(ours),
         );
 
@@ -160,7 +160,7 @@ exports.run = async function run() {
           "hover shows the diff and every action",
           hoverText.includes("- problem") &&
             hoverText.includes("+ task") &&
-            ["$(check) Accept", "$(close) Reject…", "$(edit) Edit & accept…", "$(diff-multiple) Review file"].every((a) => hoverText.includes(`[${a}]`)),
+            ["$(check) Accept", "$(close) Reject…", "$(edit) Edit & accept…", "$(diff-multiple) Diff whole file"].every((a) => hoverText.includes(`[${a}]`)),
           hoverText.slice(0, 200),
         );
         // The hover answers to the word before and after a change too, and stays open across them.
@@ -319,7 +319,7 @@ exports.run = async function run() {
           const tip = resolved.map((h) => (typeof h.tooltip === "string" ? h.tooltip : h.tooltip?.value)).find(Boolean) || "";
           check(
             "the inline text's tooltip is the full hover, with actions",
-            tip.includes("Accept") && tip.includes("Revise"),
+            tip.includes("Accept") && tip.includes("Request revision"),
             tip.slice(0, 120) || "(no tooltip)",
           );
         }
@@ -1017,7 +1017,7 @@ exports.run = async function run() {
             .map((c) => c.node.item.id);
           const t = await tree.getTreeItem(row);
           check("a file's row offers Accept all", t.contextValue === "file.live", t.contextValue);
-          // Its diff button (Review file): the whole file, yours ↔ with its pending changes.
+          // Its diff button (Diff whole file): the whole file, yours ↔ with its pending changes.
           await vscode.commands.executeCommand("stet.reviewFile", row);
           const diff = await until(
             "file diff tab",

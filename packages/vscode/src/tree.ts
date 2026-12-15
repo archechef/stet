@@ -8,7 +8,7 @@ import { documentOrder, filterFor, filterIsEmpty, filterText, nextItemIndex, typ
 import type { Project } from "./project.js";
 import { rowView } from "./rows.js";
 import { setting } from "./settings.js";
-import { spokenRow } from "./text.js";
+import { ago, spokenRow } from "./text.js";
 
 /** Stable id of a tree element (VS Code uses it to keep selection and to reveal elements). */
 function elId(el: El): string {
@@ -16,6 +16,8 @@ function elId(el: El): string {
   const p = el.project.mainPath;
   if (!n) return p;
   switch (n.type) {
+    case "commit":
+      return `${p}|commit`;
     case "agent":
       return `${p}|agent|${n.agent.id}`;
     case "note":
@@ -90,6 +92,7 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     if (!n) return undefined;
     const snap = p.snapshot;
     switch (n.type) {
+      case "commit":
       case "agent":
         return this.ext.allProjects().length > 1 ? { project: p } : undefined;
       case "note": {
@@ -206,7 +209,9 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     const before = this.itemsInOrder()
       .filter((e) => e.project === p)
       .map(idOf);
-    const status = this.ext.model(p).item(anchor)?.status;
+    const from = this.ext.model(p).item(anchor);
+    const status = from?.status;
+    const inDiff = !!from && this.ext.navigation.showsDiffOf(p, from);
     await action();
     if (!setting("autoAdvance")) return;
     if (this.ext.model(p).item(anchor)?.status === status) return;
@@ -219,8 +224,75 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     const next = [...before.slice(i + 1), ...before.slice(0, Math.max(i, 0))].map((id) => live.get(id)).find((e) => e !== undefined);
     if (!next) return;
     // From the editor with the panel closed, only the editor moves (revealing would open the panel).
-    if (fromPanel || this.ext.tree.visible) await this.ext.tree.reveal(next, { select: true, focus: fromPanel });
-    await this.ext.navigation.showItem(next, fromPanel);
+    if (fromPanel || this.ext.tree.visible) await this.select(next, fromPanel);
+    // Decided in its diff: the next change of the same file opens as a diff too; it opened the file
+    // instead, leaving the view you had chosen (usability review v0.25.0).
+    if (inDiff && next.node?.type === "item" && next.node.item.file === from.file) await this.ext.navigation.showNextDiff(next, fromPanel);
+    else await this.ext.navigation.showItem(next, fromPanel);
+  }
+
+  /** The row just selected by Stet itself, whose selection must not open the change in its file a moment later. */
+  private selecting: { id: string; until: number; keepPick: boolean } | undefined;
+
+  /**
+   * Select a change's row, without what selecting it by hand does: opening it in its file. The
+   * caller shows it, or doesn't. `keepPick`: it isn't the user's pick either, so commands from the
+   * palette still act on the change at their cursor.
+   */
+  async select(el: El, focus: boolean, keepPick = false): Promise<void> {
+    this.selecting = { id: elId(el), until: Date.now() + 2000, keepPick };
+    await this.ext.tree.reveal(el, { select: true, focus });
+  }
+
+  /** Whether a selection of `el` just now is `select`'s. */
+  selectedByStet(el: El | undefined): { keepPick: boolean } | undefined {
+    const s = this.selecting;
+    return s && el && s.id === elId(el) && Date.now() < s.until ? s : undefined;
+  }
+
+  /** An agent's first round that came while the Review list wasn't in view. */
+  private firstWaiting: { project: Project; rounds: string[] } | undefined;
+
+  /**
+   * An agent's first round arrived: open the list down to its first change and select that. The
+   * row of an agent without proposals had been closed, and stayed so (usability review v0.25.0).
+   * The focus stays in the editor, and so does the file shown there; a change you are on in the
+   * list stays selected (a key would have decided another one). With the list out of view this
+   * waits until it is opened.
+   */
+  async showFirst(project: Project, rounds: string[]): Promise<void> {
+    if (!this.ext.tree.visible) {
+      this.firstWaiting = { project, rounds };
+      return;
+    }
+    const first = this.itemsInOrder().find(
+      (e) => e.project === project && e.node?.type === "item" && e.node.item.status === "pending" && rounds.includes(e.node.item.changeset),
+    );
+    if (!first) return;
+    const on = this.panelSelection();
+    if (on?.node?.type === "item" && isLiveItem(on.node.item)) await this.ext.tree.reveal(first, { select: false, focus: false });
+    else await this.select(first, false, true);
+  }
+
+  /** The list came into view: the first round that waited for it. */
+  async shown(): Promise<void> {
+    const w = this.firstWaiting;
+    this.firstWaiting = undefined;
+    if (w && this.ext.projects.get(foldPath(w.project.mainPath)) === w.project) await this.showFirst(w.project, w.rounds);
+  }
+
+  private ages = "";
+
+  /** Redraw when a round's "2 h ago" is not true any more. */
+  refreshAges(): void {
+    const ages = this.ext
+      .allProjects()
+      .flatMap((p) => p.snapshot.changesets.map((c) => ago(c.submittedAt)))
+      .join();
+    if (ages === this.ages) return;
+    this.ages = ages;
+    this.treeChanged.fire(undefined);
+    this.historyChanged.fire(undefined);
   }
 
   private async buildTreeItem(el: El, mode: TreeMode): Promise<vscode.TreeItem> {
@@ -257,6 +329,7 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     t.iconPath = new vscode.ThemeIcon(row.icon.id, row.icon.color ? new vscode.ThemeColor(row.icon.color) : undefined);
     t.contextValue = row.contextValue;
     if (row.spoken) t.accessibilityInformation = { label: row.spoken };
+    if (n.type === "commit") t.command = { command: "stet.finishReview", title: "Commit accepted changes…", arguments: [el] };
     if (n.type === "note") t.command = { command: "stet.showNote", title: "Go to note", arguments: [el] };
     // A file's row shows the file's icon in your icon theme.
     if (n.type === "file") {
@@ -329,6 +402,7 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     await vscode.commands.executeCommand("setContext", "stet.filtered", !!this.filter);
     this.showPanelMessage();
     this.treeChanged.fire(undefined);
+    this.ext.last.filtered(this.filter);
   }
 
   /** *Filter…*: by agent, file or status, or words in the changes; picks add to the filter. */

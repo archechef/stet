@@ -17,7 +17,10 @@ import {
   failedAcceptActions,
   fileQuestion,
   finishQuestion,
+  hiddenText,
   manyQuestion,
+  rejectManyTitle,
+  rejectTitle,
   reviewCount,
   type ScopeQuestion,
   scopeQuestion,
@@ -163,7 +166,7 @@ export class ReviewCommands {
   }
 
   /**
-   * With several changes selected, an action that takes one says which one it took: Revise,
+   * With several changes selected, an action that takes one says which one it took: Request revision,
    * Comment, Edit and Diff acted on one without a word.
    */
   onlyOne(action: string, item: Item, arg: unknown, all: unknown): void {
@@ -233,7 +236,7 @@ export class ReviewCommands {
       if (!pick) return;
       mode = pick.withRest ? "all" : "only";
     }
-    const reason = await this.reason(`Reject ${ids.length} changes`);
+    const reason = await this.reason(rejectManyTitle(ids.length, rest.length, mode));
     if (reason === undefined) return;
     await this.ext.panel.decide(p, ids[0]!, panel, () =>
       this.ext.run(p, async () => {
@@ -317,7 +320,9 @@ export class ReviewCommands {
         `${effects.map(({ item }) => item.id).join(", ")} ${effects.length > 1 ? "change files that take" : "changes a file that takes"} effect once accepted.`,
         {
           modal: true,
-          detail: effects.map(({ item, reason }) => `${item.id} ${item.file}: ${reason}.`).join("\n") + "\n\nLook at the content first (Diff, or the hover).",
+          detail:
+            effects.map(({ item, reason }) => `${item.id} ${item.file}: ${reason}.`).join("\n") +
+            "\n\nLook at the content first (Diff this change, or the hover).",
         },
         ok,
       );
@@ -365,7 +370,7 @@ export class ReviewCommands {
 
   /**
    * A change that can't be found in your file any more: the failed accept offers Reject… and
-   * Revise…, as its More… list does. False for other failures.
+   * Request revision…, as its More… list does. False for other failures.
    */
   private offerInstead(p: Project, ids: string[], e: unknown): boolean {
     const instead = failedAcceptActions(ids, e);
@@ -444,9 +449,24 @@ export class ReviewCommands {
           .linkedRest(ids)
           .map((i) => i.id),
       ];
-    const ask = bulkQuestion("Accept", { ...s, count: ids.length });
-    if (ask && (await vscode.window.showWarningMessage(ask, { modal: true }, "Accept all")) !== "Accept all") return;
+    if (!(await this.askAll("Accept", s, ids))) return;
     await this.ext.panel.decide(s.project, s.ids[0]!, fromPanel(arg), () => this.doAccept(s.project, ids));
+  }
+
+  /** Ask before deciding all of `ids`, where `bulkQuestion` says so, with what the panel's filter hides of them. */
+  private async askAll(verb: "Accept" | "Reject", s: DecisionScope, ids: string[]): Promise<boolean> {
+    const hidden = this.hiddenOf(s.project, ids);
+    const ask = bulkQuestion(verb, { ...s, count: ids.length, hidden });
+    if (!ask) return true;
+    const detail = hiddenText(hidden, ids.length);
+    const yes = `${verb} all`;
+    return (await vscode.window.showWarningMessage(ask, { modal: true, ...(detail ? { detail } : {}) }, yes)) === yes;
+  }
+
+  /** How many of `ids` the panel's filter hides. */
+  private hiddenOf(p: Project, ids: string[]): number {
+    const model = this.ext.model(p);
+    return model.hidden(ids.map((id) => model.item(id)).filter((i): i is Item => !!i)).length;
   }
 
   private async reason(prompt: string): Promise<string | undefined> {
@@ -469,20 +489,21 @@ export class ReviewCommands {
     if (rest.length) {
       const picks = [
         { label: `Reject all ${rest.length + own.length} changes of ${this.unitName(p, item)}`, mode: "all" as const },
-        { label: `Reject ${own.join(" + ")}, ask the agent to revise the rest`, mode: "revise-rest" as const },
+        { label: `Reject ${own.join(" + ")}, request a revision of the rest`, mode: "revise-rest" as const },
         { label: `Reject only ${own.join(" + ")}`, mode: "only" as const, detail: "Breaks the linked group; the agent is asked to repair the document." },
       ];
       const pick = await vscode.window.showQuickPick(picks, { title: `${item.id} is linked with ${rest.map((r) => r.id).join(", ")}` });
       if (!pick) return;
       mode = pick.mode;
     }
-    const reason = await this.reason(`Reject ${item.id}`);
+    const restIds = rest.map((r) => r.id);
+    const reason = await this.reason(rejectTitle(own, restIds, mode));
     if (reason === undefined) return;
     await this.ext.panel.decide(p, item.id, fromPanel(arg), () =>
       this.ext.run(p, async () => {
         const r = await p.stet.reject(own, { ...(reason ? { reason } : {}), ...(mode ? { mode } : {}) });
         const warnings = await p.stet.partlyDecided(r);
-        this.ext.undos.noteDecision(p, r, "rejection");
+        this.ext.undos.noteDecision(p, r, "rejection", mode === "revise-rest" ? restIds : []);
         this.rejected(p, r, warnings);
       }),
     );
@@ -573,7 +594,8 @@ export class ReviewCommands {
     let ids = all;
     if (q) {
       const labels = q.choices.map((c) => c.label);
-      const pick = await vscode.window.showWarningMessage(q.message, { modal: true, ...(q.detail ? { detail: q.detail } : {}) }, ...labels);
+      const detail = [q.detail, hiddenText(this.hiddenOf(p, all), all.length)].filter(Boolean).join("\n");
+      const pick = await vscode.window.showWarningMessage(q.message, { modal: true, ...(detail ? { detail } : {}) }, ...labels);
       const choice = q.choices.find((c) => c.label === pick);
       if (!choice) return;
       if (choice.take === "alone") ids = alone;
@@ -595,11 +617,20 @@ export class ReviewCommands {
     if (!s) return;
     if (s.file) return this.decideScopeOfFile("Reject", { ...s, file: s.file }, fromPanel(arg));
     if (!s.changeset && this.ext.model(s.project).linkedRest(s.ids).length) return this.decideScopeOfGroup("Reject", s, fromPanel(arg));
-    const ask = bulkQuestion("Reject", { ...s, count: s.ids.length });
-    if (ask && (await vscode.window.showWarningMessage(ask, { modal: true }, "Reject all")) !== "Reject all") return;
-    const reason = await this.reason(`Reject all ${s.ids.length} changes of ${s.what}`);
-    if (reason === undefined) return;
     const p = s.project;
+    // With what they are linked with, which is rejected too: counted as Accept all counts it.
+    const ids = [
+      ...s.ids,
+      ...(s.changeset
+        ? this.ext
+            .model(p)
+            .linkedRest(s.ids)
+            .map((i) => i.id)
+        : []),
+    ];
+    if (!(await this.askAll("Reject", s, ids))) return;
+    const reason = await this.reason(`Reject ${ids.length === 1 ? ids[0] : `all ${ids.length} changes`} of ${s.what}`);
+    if (reason === undefined) return;
     await this.ext.panel.decide(p, s.ids[0]!, fromPanel(arg), () =>
       this.ext.run(p, async () => {
         const r = await p.stet.reject(s.ids, { ...(reason ? { reason } : {}), mode: "all" });
@@ -759,7 +790,7 @@ export class ReviewCommands {
   async revise(arg: unknown, all?: unknown): Promise<void> {
     const t = await this.ext.targetItem(arg);
     if (!t) return;
-    this.onlyOne("Revise", t.item, arg, all);
+    this.onlyOne("Request revision", t.item, arg, all);
     const text = await vscode.window.showInputBox({
       title: `Request a revision of ${t.item.id}`,
       prompt: "What should the agent change?",
@@ -785,7 +816,10 @@ export class ReviewCommands {
     await this.ext.run(t.project, () => t.project.stet.ungroup(g.id));
   }
 
-  async finishReview(): Promise<void> {
+  /** Commit what was accepted; `arg`: the panel's *Commit accepted changes…* row, whose project it is. */
+  async finishReview(arg?: unknown): Promise<void> {
+    const row = commandTarget<El>(arg);
+    if (row.kind === "row" && row.row.node?.type === "commit") return this.finishProject(row.row.project);
     // Only projects with something to commit: asking "Which project?" for one was a needless step.
     const ps = this.ext.allProjects().filter((x) => x.snapshot.uncommitted.length);
     if (!ps.length) return void vscode.window.showInformationMessage("Nothing to commit: all accepted changes are committed.");

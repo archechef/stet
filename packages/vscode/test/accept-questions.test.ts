@@ -154,9 +154,9 @@ describe("questions and wording", () => {
     expect(q.choices[1]!.detail).toMatch(/may not compile/);
   });
 
-  it("a failed accept of a change that can't be found offers Reject and Revise", () => {
+  it("a failed accept of a change that can't be found offers Reject and Request revision", () => {
     const lost = new StetError("Nothing was applied", { code: "not_applied", lost: ["1.1"] });
-    expect(failedAcceptActions(["1.1"], lost)).toEqual(["Reject…", "Revise…"]);
+    expect(failedAcceptActions(["1.1"], lost)).toEqual(["Reject…", "Request revision…"]);
     // Not for other failures, nor when several were accepted.
     expect(failedAcceptActions(["1.1"], new StetError("Nothing was applied", { code: "not_applied", lost: [] }))).toEqual([]);
     expect(failedAcceptActions(["1.1", "1.2"], lost)).toEqual([]);

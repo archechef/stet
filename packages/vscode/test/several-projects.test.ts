@@ -34,6 +34,7 @@ function window(...ps: Project[]) {
     models: new Map(ps.map((p) => [`review|${p.mainPath}`, new TreeModel(p.snapshot, "review")])),
     model: (p: Project) => ext.models.get(`review|${p.mainPath}`)!,
     tree: { message: undefined as string | undefined },
+    last: { filtered() {} },
   } as any;
   ext.replies = new UnreadReplies(ext as StetExtension);
   return { ext: ext as StetExtension, panel: new ReviewTree(ext as StetExtension), message: () => ext.tree.message as string | undefined };

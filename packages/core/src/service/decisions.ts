@@ -27,6 +27,7 @@ import {
   moveOthers,
   moveTo,
   parsePartId,
+  undoneWith,
 } from "../model.js";
 import { pathExists } from "../paths.js";
 import type { AcceptResult, Stet, UndoResult } from "../service.js";
@@ -743,8 +744,9 @@ export class Decisions {
       for (const item of items.filter((i) => i.status === "rejected")) {
         // The revision requests this rejection sent to the rest of its linked group (reject
         // --revise-rest) are taken back too, unless the agent has answered them meanwhile.
-        const unit = (await this.decidedWith(item)).filter((i) => i.status === "rejected");
-        const revised = (await this.sameDecision(item)).filter((i) => i.status === "needs_revision");
+        const all = await this.undoneWith(item);
+        const unit = all.filter((i) => i.status === "rejected");
+        const revised = all.filter((i) => i.status === "needs_revision");
         rejected.push({ unit, revised });
       }
       // A rejected change comes back only if it can still be applied: checked for all of them
@@ -893,41 +895,24 @@ export class Decisions {
     });
   }
 
-  /**
-   * An item and those decided together with it, in the same state: its move partners, its linked
-   * unit, and the rest of its linked group decided in the same accept or reject. Accepting G1
-   * whole and undoing one of its parts left a \label renamed without its \refs.
-   */
-  private async decidedWith(item: Item): Promise<Item[]> {
-    const out = new Map<string, Item>([[item.id, item]]);
-    const add = async (id: string) => {
-      const it = await this.stet.store.getItem(id);
-      if (it && it.status === item.status && !out.has(it.id)) out.set(it.id, it);
-    };
-    for (const p of moveOthers(item)) await add(p);
+  /** What undoing the decision on `item` takes back (`undoneWith`), read from the store. */
+  private async undoneWith(item: Item): Promise<Item[]> {
+    const items = new Map<string, Item>([[item.id, item]]);
+    const groups = new Map<string, Group>();
     for (const gid of item.groups) {
       const g = await this.stet.store.getGroup(gid);
-      if (g?.kind === "linked") for (const m of linkedUnit(g, item.id)) await add(m);
+      if (g) groups.set(gid, g);
     }
-    for (const it of await this.sameDecision(item)) if (it.status === item.status) await add(it.id);
-    return [...out.values()];
+    for (const id of [...moveOthers(item), ...[...groups.values()].flatMap((g) => g.items)]) {
+      const it = items.has(id) ? undefined : await this.stet.store.getItem(id);
+      if (it) items.set(id, it);
+    }
+    return undoneWith(item, { item: (id) => items.get(id), group: (id) => groups.get(id) });
   }
 
-  /** The other members of an item's linked groups whose last change of status came from the same decision. */
-  private async sameDecision(item: Item): Promise<Item[]> {
-    const decision = item.history[item.history.length - 1]?.decision;
-    if (!decision) return [];
-    const out = new Map<string, Item>();
-    for (const gid of item.groups) {
-      const g = await this.stet.store.getGroup(gid);
-      if (g?.kind !== "linked") continue;
-      for (const id of g.items) {
-        if (id === item.id || out.has(id)) continue;
-        const it = await this.stet.store.getItem(id);
-        if (it && it.history[it.history.length - 1]?.decision === decision) out.set(id, it);
-      }
-    }
-    return [...out.values()];
+  /** The changes decided together with `item`, in the same state, `item` included. */
+  private async decidedWith(item: Item): Promise<Item[]> {
+    return (await this.undoneWith(item)).filter((it) => it.status === item.status);
   }
 
   /**

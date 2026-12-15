@@ -40,7 +40,7 @@ Record the results, and any fixes, in spec §16. Then tick them off here.
 ### A2. Agent workspace
 - [ ] **New agent workspace** → Claude → `claude-1` → **Copy folder path**.
 - [ ] Open that folder in the Claude desktop app (Code tab). Expected: only a folder-trust prompt, and the agent lists the `stet_*` tools.
-- [ ] The panel shows `claude-1` with "0 pending", and the welcome text is gone.
+- [ ] The panel shows `claude-1` with "no proposals yet: open its folder and give it a small task", and the welcome text is gone.
 
 ### A3. Proposals appear by themselves
 Prompt the agent:
@@ -73,7 +73,7 @@ Prompt the agent:
   - the file is saved first, and your line is kept;
   - the change is applied, and the commit count in the status bar goes up.
 - [ ] **Finish review** → the confirmation lists the files → *Commit* → the summary line is prefilled with the changeset titles; edit it → **one** commit for all accepted changes (`git log`: your summary, and a body listing the changes), and the icon disappears.
-- [ ] Hover links (✓ Accept, Diff, …) work.
+- [ ] Hover links (✓ Accept, Diff this change, …) work.
 - [ ] Turning off `stet.codeLens` / `stet.inlineChanges` hides them.
 
 ### A6. Threads

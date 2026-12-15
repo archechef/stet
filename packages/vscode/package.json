@@ -218,7 +218,7 @@
       },
       {
         "command": "stet.revise",
-        "title": "Revise…",
+        "title": "Request revision…",
         "category": "Stet",
         "icon": "$(sync)"
       },
@@ -247,7 +247,7 @@
       },
       {
         "command": "stet.showDiff",
-        "title": "Diff",
+        "title": "Diff this change",
         "category": "Stet",
         "icon": "$(diff)"
       },
@@ -477,8 +477,20 @@
         "toggled": "config.stet.newTextStyle == 'wrapping'"
       },
       {
+        "command": "stet.resumeReview",
+        "title": "Resume last review",
+        "category": "Stet",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "stet.showReplies",
+        "title": "Show new replies",
+        "category": "Stet",
+        "icon": "$(comment-unresolved)"
+      },
+      {
         "command": "stet.reviewFile",
-        "title": "Review file",
+        "title": "Diff whole file",
         "category": "Stet",
         "icon": "$(diff-multiple)"
       },
@@ -592,6 +604,11 @@
           "submenu": "stet.viewOptions",
           "when": "view == stet.review",
           "group": "navigation@9"
+        },
+        {
+          "command": "stet.resumeReview",
+          "when": "view == stet.review && stet.active",
+          "group": "0_review@1"
         },
         {
           "command": "stet.newAgent",
@@ -847,6 +864,14 @@
         {
           "command": "stet.showOlderRounds",
           "when": "false"
+        },
+        {
+          "command": "stet.resumeReview",
+          "when": "stet.active"
+        },
+        {
+          "command": "stet.showReplies",
+          "when": "stet.unread"
         },
         {
           "command": "stet.acceptFile",
@@ -1250,7 +1275,7 @@
         "stet.diffShowsProposals": {
           "type": "boolean",
           "default": false,
-          "description": "In Diff and Review file, show your file itself on the left: editable, with the proposals marked in it as in the editor. Off: your text as it is, read-only, with what the proposals remove in red."
+          "description": "In Diff this change and Diff whole file, show your file itself on the left: editable, with the proposals marked in it as in the editor. Off: your text as it is, read-only, with what the proposals remove in red."
         },
         "stet.inlineChanges": {
           "type": "boolean",

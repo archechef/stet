@@ -86,9 +86,9 @@
       "no Undo in the Review panel, where nothing is decided",
       "an agent's own window says where to review, not \"not set up\"",
       "a palette command acts on the change at the cursor",
+      "u in the panel undoes the last decision",
       "opening and cancelling More… in a review leaves its unsaved edit unsaved",
       "in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection",
-      "u in the panel undoes the last decision",
       "a filter keeps j to the changes it shows",
       "view options switch settings",
       "grouped by file, an agent's rows are its files",
@@ -185,9 +185,9 @@
       "no Undo in the Review panel, where nothing is decided",
       "an agent's own window says where to review, not \"not set up\"",
       "a palette command acts on the change at the cursor",
+      "u in the panel undoes the last decision",
       "opening and cancelling More… in a review leaves its unsaved edit unsaved",
       "in a change's review, the palette's Accept accepts the change at the cursor, not the panel's selection",
-      "u in the panel undoes the last decision",
       "a filter keeps j to the changes it shows",
       "view options switch settings",
       "grouped by file, an agent's rows are its files",
@@ -250,10 +250,10 @@
       "activates by itself in a typst project",
       "the project's language is typst",
       "the change to ch/two.typ has its Accept lens",
+      "without its image, the preview says how to set it up",
       "Typst compiles the document and finds the change on page 2, before and after",
       "the page view marks the changed words",
-      "the whole document's preview has every change on its page, marked",
-      "without its image, the preview says how to set it up"
+      "the whole document's preview has every change on its page, marked"
     ]
   },
   "two-projects": {
@@ -262,6 +262,7 @@
       "accept in a diff, and undo",
       "wording saved here, decided with the CLI, undone from History",
       "notes across the editor and the CLI",
+      "the commit row, an agent's first round, and a reply on a decided change",
       "Share my edits, for one project"
     ],
     "checks": [
@@ -273,6 +274,7 @@
       "Undo names the change and its project",
       "Undo takes it out of Beta's file",
       "Alpha is as it was after the undo",
+      "after Accept in a diff, the next change of the file opens as a diff, and stays",
       "saving keeps the wording in Beta only",
       "the CLI accepts the change with that wording",
       "Alpha's History has no such change",
@@ -287,6 +289,10 @@
       "reopened from History, it is open for the CLI and has its thread and conversation back",
       "resolved with the CLI, its thread leaves the editor",
       "Alpha is as it was through Beta's whole conversation",
+      "once nothing is pending, the Review list offers to commit what was accepted",
+      "an agent's first proposal is selected in the list, and the file in front stays",
+      "New replies goes to a reply on a decided change, in History",
+      "and the button goes once it is read",
       "Share my edits set for Beta's folder changes Beta's project only"
     ]
   }

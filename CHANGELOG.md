@@ -19,6 +19,19 @@ Fixes from the usability review of 0.25.0:
 - **Proposed text in green** announced "now green" and ticked itself while the workspace's settings kept another colour. Stet now checks the colour in effect, says which settings set it before changing yours, and the tick shows what applies.
 - The README and the VS Code guide name Markdown among the project types throughout.
 
+From the design review of 0.25.0:
+- **Clearer names:** **Request revision…** (was *Revise…*; the agent revises, not you), **Diff this change** (was *Diff*) and **Diff whole file** (was *Review file*). Their keys and command ids are the same.
+- **Deciding in a change's diff stays there:** the next change of the same file opens as a diff too. It went to the file. A change in another file still opens in its file.
+- **An agent's first round opens the list** down to its first change and selects it, without taking the focus or changing the file you see. Later rounds leave the list as you have it.
+- **Commit accepted changes…** is a row at the top of the Review list once nothing waits for your decision: *2 accepted · Commit accepted changes…* starts **Finish review**.
+- **New replies have a button** in the status bar, shown only while there are some. It goes to the reply, or lists them when there are several, also on changes already decided. Before, the count opened the Review list, where such a reply wasn't.
+- **Resume last review** (the panel's … menu, or the Command Palette): a reopened window still shows everything; this brings back your last filter and the change you were on.
+- **Rounds say when they came:** *4 pending · 2 h ago*.
+- **The reason box says what is rejected.** After *Reject all 2*, it was titled "Reject 2.1" and Enter rejected both; now *Reject 2 linked changes (2.1, 2.2)*, and so for each choice, several selected changes, and a round with what is linked with it.
+- **Undo says how far it goes:** *Undo linked rejection · 2 changes* where one change was decided with others. The panel's Undo also names other changes that are pending again, as History's did.
+- **A filter says what it hides:** *1 shown · 4 pending* on agents, rounds and files, *1 of 2 shown* on groups, and "3 of these 4 changes are hidden by the filter" in the question before a bulk decision. A linked group, which is otherwise decided without a question, asks while some of it is hidden.
+- **A new agent's row** says what to do next: *no proposals yet: open its folder and give it a small task*.
+
 Security, from the audit before 1.0:
 - **Links in place of git's files:** an agent can write its workspace's private git folder. Stet now opens the `HEAD`, `index` and `commondir` files there, and the workspace's `.git`, only as regular files of a sane size: a link is refused, so it can't make Stet take in or change a file elsewhere, and a named pipe can't make it wait forever.
 - **Files Stet merges its own entries into** in an agent's workspace (agent settings) are read the same way, without following links.
@@ -31,7 +44,7 @@ Fixes from the follow-up testing of 0.25.0:
 - **The preview of all changes in a project with several documents:** it names the document it shows, counts only that document's changes, and says in the list which changes are in another. Going to one of those says so and offers **Show …** for its document; following a selected change there did nothing. It also opens on the first page where the change is on none, the page box's error goes once a valid page is shown, and the buttons stay in view in a narrow panel.
 - **Missing packages:** a missing local Typst package no longer promises a download, and `stet preview` says how to build again once something is installed (`--retry`).
 - **Notes:** when a sync or submit is refused but a note came with the refusal, the agent is told that the note has arrived and won't be sent again, and how to answer with the tools it has; `stet status` and `stet_status` list its open notes. **Show note** on a note whose file was renamed or deleted says where it was and on what, and lets you attach it to the right file or passage.
-- **Review file** is offered only for files with changes in their text (it opened to "no changes" for an added or binary one), and its title counts what it shows and what it leaves out. A renamed binary file says so, with both names. Competing proposals for the same text, shown in your lines, say which is whose.
+- **Diff whole file** (*Review file* until now) is offered only for files with changes in their text (it opened to "no changes" for an added or binary one), and its title counts what it shows and what it leaves out. A renamed binary file says so, with both names. Competing proposals for the same text, shown in your lines, say which is whose.
 - **Several projects in a window:** the **Undo** button names the project, as ids repeat. The filter lists agents and files per project (two `README.md` were one entry), and can show one project only.
 - **The command line's next steps:** `stet status` and `stet list` in your project folder name the workspaces there are, instead of asking you to create one. `stet review` suggests accepting only where something waits for you, and not in an agent's workspace. After `stet submit`, the `stet_group` tool is named only to agents that have it. `stet agent new` prints commands that run where `stet` isn't on the PATH. Accepting on another branch says how to switch back. The README's quick-start says that its ids are examples.
 

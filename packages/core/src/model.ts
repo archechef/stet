@@ -294,6 +294,32 @@ export const isUncommitted = <T extends Pick<Item, "status" | "resolution">>(it:
  */
 export const canUndo = (it: Pick<Item, "status" | "resolution">): boolean => it.status === "rejected" || it.status === "needs_revision" || isUncommitted(it);
 
+/**
+ * What undoing the decision on `item` takes back, `item` first: the changes decided together with
+ * it, in the same state (its move partners, its linked unit, and the rest of its linked groups
+ * decided in the same accept or reject: accepting G1 whole and undoing one of its parts left a
+ * \label renamed without its \refs), and for a rejection also the revision requests it sent to the
+ * rest of its linked group. A revision request is taken back alone.
+ */
+export function undoneWith(item: Item, look: Lookup): Item[] {
+  const out = new Map<string, Item>([[item.id, item]]);
+  if (item.status === "needs_revision") return [item];
+  const add = (id: string, ok: (it: Item) => boolean) => {
+    const it = look.item(id);
+    if (it && !out.has(it.id) && ok(it)) out.set(it.id, it);
+  };
+  const same = (it: Item) => it.status === item.status;
+  const linked = item.groups.map((gid) => look.group(gid)).filter((g): g is Group => g?.kind === "linked");
+  for (const o of moveOthers(item)) add(o, same);
+  for (const g of linked) for (const m of linkedUnit(g, item.id)) add(m, same);
+  const decision = item.history.at(-1)?.decision;
+  if (decision)
+    for (const g of linked)
+      for (const m of g.items)
+        add(m, (it) => it.history.at(-1)?.decision === decision && (same(it) || (item.status === "rejected" && it.status === "needs_revision")));
+  return [...out.values()];
+}
+
 /** Items and groups by id, from the store or from a snapshot of it. */
 export interface Lookup {
   item(id: string): Item | undefined;

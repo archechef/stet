@@ -1,6 +1,6 @@
 /**
- * Review documents, the diffs of Review file and of Diff: the user's file against the same file
- * with its pending changes applied (Review file: all of them; Diff: one change, with what
+ * Review documents, the diffs of *Diff whole file* and *Diff this change*: the user's file against the same file
+ * with its pending changes applied (the whole file: all of them; one change: that, with what
  * accepting it takes along). The right side is editable: saving it turns the edits into the
  * user's wording for those changes (drafts), which stay pending until the user accepts each one,
  * here or anywhere else. Saving never accepts anything, and never writes the user's file.

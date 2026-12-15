@@ -1,4 +1,4 @@
-/** Review file: its title's counts, and a file with no change of its text (follow-up testing cdb7007). */
+/** Diff whole file: its title's counts, and a file with no change of its text (follow-up testing cdb7007). */
 import type { Item } from "@stet/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewCommands } from "../src/commands/review.js";
@@ -30,7 +30,7 @@ function setup(items: Item[], skipped: string[] = [], unplaced: string[] = []) {
   return { review: new ReviewCommands(ext), opened, diffs };
 }
 
-describe("Review file", () => {
+describe("Diff whole file", () => {
   it("counts in its title what it shows, and what it leaves out", async () => {
     const three = ["1.1", "2.1", "2.2"].map((id) => makeItem(id, { file: "main.md" }));
     const all = setup(three);

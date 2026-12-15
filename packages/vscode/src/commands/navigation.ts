@@ -8,7 +8,7 @@ import type { StetExtension } from "../extension.js";
 import { projectOfQuery, projectQuery } from "../model.js";
 import { previewPlace } from "../preview.js";
 import type { Project } from "../project.js";
-import { ReviewFiles } from "../review.js";
+import { REVIEW_SCHEME, ReviewFiles } from "../review.js";
 import { setting } from "../settings.js";
 import { toLf } from "../text.js";
 
@@ -23,6 +23,7 @@ export class Navigation {
     if (!t) return;
     const { project: p, item } = t;
     this.ext.replies.markRead(p, item);
+    this.ext.last.at(p, item);
     // Focus stays where it was asked to (the Review panel, for j/k there) also for whole-file changes.
     if (item.kind !== "modify") return this.showDiff({ project: p, node: { type: "item", item, parent: "" } } satisfies El, undefined, preserveFocus);
     const uri = p.fileUri(item.file);
@@ -63,23 +64,20 @@ export class Navigation {
   async showDiff(arg: unknown, all?: unknown, preserveFocus = false): Promise<void> {
     const t = await this.ext.targetItem(arg);
     if (!t) return;
-    this.ext.reviewing.onlyOne("Diff", t.item, arg, all);
+    this.ext.reviewing.onlyOne("Diff this change", t.item, arg, all);
     const { project: p, item } = t;
     // Opening a change from History is how its replies are read there: they stayed "new" for
     // good.
     if (item.thread.length) this.ext.replies.markRead(p, item);
+    this.ext.last.at(p, item);
     // A pending change: the file's review with just this change, and what accepting it takes
     // along (its linked group, a move's other half) in the same file. Editable, with the same
     // actions as in the file. Decided ones, whole-file ones and changes that can't be located
     // get the plain diff.
     const text = item.kind === "modify" && isLiveItem(item) ? await this.currentText(p, item.file) : undefined;
     if (text !== undefined && (await p.stet.locateInText(item, text))) {
-      const rest = this.ext
-        .model(p)
-        .linkedRest([item.id])
-        .filter((r) => r.file === item.file && r.kind === "modify");
-      const ids = [item.id, ...rest.map((r) => r.id)];
-      const others = this.ext.model(p).linkedRest([item.id]).length - rest.length;
+      const ids = this.diffIds(p, item);
+      const others = this.ext.model(p).linkedRest([item.id]).length - (ids.length - 1);
       const title = `${ids.join(" + ")} ${item.file}${inProject(p)}: yours ↔ proposed${others ? ` (${others} linked in other files)` : ""} (editable)`;
       const right = ReviewFiles.uriFor(p, item.file, ids);
       return void (await vscode.commands.executeCommand("vscode.diff", this.diffLeft(p, item.file), right, title, {
@@ -101,6 +99,34 @@ export class Navigation {
         viewColumn: this.columnFor(mk("after")),
       },
     );
+  }
+
+  /** The changes a pending change's diff shows: it, and what accepting it takes along in its file. */
+  private diffIds(p: Project, item: Item): string[] {
+    const rest = this.ext
+      .model(p)
+      .linkedRest([item.id])
+      .filter((r) => r.file === item.file && r.kind === "modify");
+    return [item.id, ...rest.map((r) => r.id)];
+  }
+
+  /** Whether the diff in front is of this change (with what is linked with it), not of its whole file. */
+  showsDiffOf(p: Project, item: Item): boolean {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    if (!(input instanceof vscode.TabInputTextDiff)) return false;
+    const q = new URLSearchParams(input.modified.query);
+    if (foldPath(projectOfQuery(input.modified.query)) !== foldPath(p.mainPath)) return false;
+    if (input.modified.scheme === DIFF_SCHEME) return q.get("id") === item.id;
+    if (input.modified.scheme !== REVIEW_SCHEME) return false;
+    const shown = q.get("ids")?.split(",").sort().join();
+    return shown !== undefined && shown === this.diffIds(p, item).sort().join();
+  }
+
+  /** The next change after one decided in its diff, as a diff too; an open PDF preview follows, as it does in the file. */
+  async showNextDiff(el: El, preserveFocus: boolean): Promise<void> {
+    if (el.node?.type !== "item") return;
+    await this.showDiff(el, undefined, preserveFocus);
+    this.ext.preview.follow({ project: el.project, item: el.node.item });
   }
 
   /**

@@ -180,7 +180,7 @@ export function changeActions(model: TreeModel, mainPath: string, item: Item, op
         detail: "Change the wording, then accept it. The agent sees your version.",
       });
     out.push({
-      label: "Revise…",
+      label: "Request revision…",
       icon: "sync",
       key: "v",
       command: "stet.revise",
@@ -188,10 +188,10 @@ export function changeActions(model: TreeModel, mainPath: string, item: Item, op
       tier: "decide",
       detail: "Tell the agent what to change; the change stays open until it resubmits.",
     });
-    // Can't be found in your file: accepting can't work, so Reject and Revise come first.
+    // Can't be found in your file: accepting can't work, so Reject and Request revision come first.
     if (opts.lost) {
       const first = (label: string) => out.findIndex((a) => a.label.startsWith(label));
-      const pick = [first("Reject"), first("Revise")].map((k) => out[k]!);
+      const pick = [first("Reject"), first("Request revision")].map((k) => out[k]!);
       for (const a of pick) out.splice(out.indexOf(a), 1);
       out.unshift(...pick);
       for (const a of out)
@@ -209,7 +209,7 @@ export function changeActions(model: TreeModel, mainPath: string, item: Item, op
     detail: "A message about the change; the agent can reply.",
   });
   out.push({
-    label: "Diff",
+    label: "Diff this change",
     icon: "diff",
     key: "d",
     command: "stet.showDiff",
@@ -240,7 +240,7 @@ export function changeActions(model: TreeModel, mainPath: string, item: Item, op
   }
   if (live && modify)
     out.push({
-      label: "Review file",
+      label: "Diff whole file",
       icon: "diff-multiple",
       key: "f",
       command: "stet.reviewFile",
@@ -266,20 +266,33 @@ export function changeActions(model: TreeModel, mainPath: string, item: Item, op
       command: "stet.clearDraft",
       args: r,
       tier: "other",
-      detail: "Drops the wording you gave it in Review file.",
+      detail: "Drops the wording you gave it.",
     });
   }
   // A decided change whose decision Stet can still undo.
   if (!live && canUndo(item)) {
+    const undo = undoText(model, item);
     out.push({
-      label: "Undo",
+      label: undo.label,
       icon: "discard",
       key: "u",
       command: "stet.undo",
       args: r,
       tier: "other",
-      detail: item.status === "accepted" ? "Takes the change out of your file; it is pending again." : "The change is pending again.",
+      detail: undo.detail,
     });
   }
   return out;
+}
+
+/** What undoing the decision on a change takes back: "Undo", or "Undo linked rejection · 2 changes" when others go with it. */
+export function undoText(model: TreeModel, item: Item): { label: string; detail: string } {
+  const all = model.undoneWith(item);
+  const accept = item.status === "accepted";
+  if (all.length < 2) return { label: "Undo", detail: accept ? "Takes the change out of your file; it is pending again." : "The change is pending again." };
+  const ids = all.map((i) => i.id).join(", ");
+  return {
+    label: `Undo linked ${accept ? "accept" : "rejection"} · ${all.length} changes`,
+    detail: `They were decided together: ${ids}. ${accept ? "Takes them out of your files; they are" : "All are"} pending again.`,
+  };
 }

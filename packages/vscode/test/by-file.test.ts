@@ -256,7 +256,7 @@ describe("menus of file rows", () => {
     const value = contextValueOf({ type: "file", agent, file: "main.tex" }, m);
     expect(value).toBe("file.live");
     expect(on(value)).toEqual(expect.arrayContaining(["stet.acceptGroup", "stet.rejectGroup", "stet.reviewFile"]));
-    // Its buttons: the diff of the whole file (Review file), then Accept all and Reject all.
+    // Its buttons: the diff of the whole file (Diff whole file), then Accept all and Reject all.
     const inline = entries
       .filter((e) => e.group?.startsWith("inline") && e.when?.startsWith("view == stet.review && viewItem =~ "))
       .filter((e) => new RegExp(e.when!.replace("view == stet.review && viewItem =~ ", "").slice(1, -1)).test(value))
@@ -266,7 +266,7 @@ describe("menus of file rows", () => {
     expect(on("file.done")).not.toContain("stet.reviewFile");
   });
 
-  it("a file that is only added, deleted, renamed or binary isn't offered Review file, which had nothing to show (follow-up testing cdb7007)", () => {
+  it("a file that is only added, deleted, renamed or binary isn't offered Diff whole file, which had nothing to show (follow-up testing cdb7007)", () => {
     for (const kind of ["add-file", "delete-file", "rename-file", "binary"] as const) {
       const m = new TreeModel(snap([item("1.1", "new.typ", "C1", 0, { kind })]), "review", null, undefined, undefined, byFile());
       const value = contextValueOf({ type: "file", agent, file: "new.typ" }, m);

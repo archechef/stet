@@ -164,7 +164,7 @@ describe("rows and the status bar in words", () => {
 
   it('the status bar says its counts in words, not as "3 2" (test report 2026-11-20)', () => {
     const v = statusView({ pending: 3, unread: 2, uncommitted: 1, behind: [], unshared: [], missing: [], projects: [] });
-    expect(v.text).toBe("$(checklist) 3 $(comment-unresolved) 2 $(git-commit) 1");
+    expect(v.text).toBe("$(checklist) 3 $(git-commit) 1");
     expect(v.spoken).toMatch(/^Stet: 3 changes to review\. 2 new replies from agents .*\. 1 accepted, not committed yet/);
   });
 });

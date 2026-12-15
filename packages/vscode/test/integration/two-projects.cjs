@@ -52,11 +52,11 @@ exports.run = async () => {
           ),
         ]),
       /** The project's own `stet`, as a terminal runs it; `agent`: in the agent's workspace. */
-      cli: (args, { agent = false } = {}) => {
+      cli: (args, { agent = false, cwd = agent ? worktree : repo } = {}) => {
         const { cli } = json("config.json");
         try {
           const out = execFileSync(cli.command, [...cli.args, "--json", ...args], {
-            cwd: agent ? worktree : repo,
+            cwd,
             env: { ...process.env, ...(cli.env || {}) },
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
@@ -107,19 +107,23 @@ exports.run = async () => {
         const before = { alpha: alpha.state(), text: beta.text() };
         // Alpha's 1.1 selected in the panel, Beta's in the active diff.
         await run("stet.review.focus");
-        await api.tree.ext.tree.reveal(
-          api.tree.ext.panel.itemsInOrder().find((e) => e.project.name === "Alpha" && e.node.item.id === first),
-          { select: true, focus: true },
-        );
-        const picked = await until("the panel's selection", () => {
+        const alphaRow = () => api.tree.ext.panel.itemsInOrder().find((e) => e.project.name === "Alpha" && e.node.item.id === first);
+        const selected = () => {
           const el = api.tree.ext.tree.selection[0];
           return el?.project.name === "Alpha" && el.node?.item?.id === first;
-        }).catch(() => false);
-        // Selecting it shows it in its file, in a preview tab, which the diff then takes over.
-        await until("Alpha's file", () => {
+        };
+        // Selecting it shows it in its file, in a preview tab, which the diff then takes over. A
+        // refresh while the window starts can empty the selection first: then again.
+        let picked = false;
+        const inFile = () => {
           const ed = vscode.window.activeTextEditor ?? vscode.window.visibleTextEditors[0];
           return ed?.document.uri.fsPath === alpha.uri.fsPath && ed.document.getText(ed.selection).length > 0;
-        });
+        };
+        for (let n = 0; n < 4 && !(picked && inFile()); n++) {
+          await api.tree.ext.tree.reveal(alphaRow(), { select: true, focus: true });
+          picked = await until("the panel's selection", selected, 2000).catch(() => false);
+          await until("Alpha's file", inFile, 2000).catch(() => null);
+        }
         await sleep(300);
         await run("stet.showDiff", { path: beta.repo, id: first });
         const doc = await until("Beta's diff", () =>
@@ -151,6 +155,23 @@ exports.run = async () => {
         const undone = await until("the undo", () => beta.item(first).status === "pending").catch(() => false);
         check("Undo takes it out of Beta's file", undone && beta.text() === before.text, beta.item(first).status);
         check("Alpha is as it was after the undo", alpha.state() === before.alpha, alpha.item(first).status);
+        // From the diff itself, as its Accept button does it.
+        await run("workbench.action.closeAllEditors");
+        // The editor's text is the file's again: a change not found in it gets a plain diff.
+        await until("Beta's file as it was", async () => (await vscode.workspace.openTextDocument(beta.uri)).getText() === before.text);
+        await run("stet.showDiff", { path: beta.repo, id: first });
+        await until("Beta's diff again", diffTab);
+        await run("stet.accept", { path: beta.repo, id: first });
+        // The next change of the same file, as a diff too; selecting its row doesn't open the file over it.
+        const inFront = () => {
+          const t = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+          return t instanceof vscode.TabInputTextDiff ? new URLSearchParams(t.modified.query).get("ids") : undefined;
+        };
+        const next = await until("the next change's diff", () => inFront() === second).catch(() => false);
+        await sleep(2500);
+        check("after Accept in a diff, the next change of the file opens as a diff, and stays", next && inFront() === second, String(inFront()));
+        await run("stet.undoLast");
+        await until("the second undo", () => beta.item(first).status === "pending" && beta.text() === before.text);
         await run("workbench.action.closeAllEditors");
       },
     ],
@@ -253,6 +274,77 @@ exports.run = async () => {
         const closed = await until("the thread to go", () => !noteThread(beta, "N1")).catch(() => false);
         check("resolved with the CLI, its thread leaves the editor", closed, "");
         check("Alpha is as it was through Beta's whole conversation", alpha.state() === alphaBefore, JSON.stringify(alpha.note("N1")));
+      },
+    ],
+    [
+      "the commit row, an agent's first round, and a reply on a decided change",
+      async () => {
+        const rowsOf = (p) =>
+          api.tree
+            .childrenOf(undefined, "review")
+            .filter((e) => e.project.name === p.name)
+            .flatMap((e) => api.tree.childrenOf(e, "review"));
+        const commitRow = (p) => rowsOf(p).find((e) => e.node.type === "commit");
+        beta.cli(["accept", first, "--no-commit"]);
+        await until("the first accept", () => inWindow(beta).snapshot.uncommitted.length === 1);
+        const early = !!commitRow(beta);
+        beta.cli(["accept", second, "--no-commit"]);
+        for (const id of alpha.items) alpha.cli(["reject", id]);
+        const row = await until("the commit row", () => commitRow(beta)).catch(() => null);
+        const item = row && (await api.tree.treeItemOf(row, "review"));
+        check(
+          "once nothing is pending, the Review list offers to commit what was accepted",
+          !early && item?.label === "2 accepted · Commit accepted changes…" && item.command.command === "stet.finishReview" && !commitRow(alpha),
+          JSON.stringify({ early, label: item?.label, alpha: !!commitRow(alpha) }),
+        );
+
+        // A new agent's first round, with the list in view and Alpha's file in front.
+        await run("stet.review.focus");
+        const doc = await vscode.workspace.openTextDocument(alpha.uri);
+        await vscode.window.showTextDocument(doc, { preview: false });
+        const agent = beta.cli(["agent", "new", "codex-1", "--kind", "codex"]);
+        const worktree = agent.worktree ?? agent.agent?.worktree ?? join(beta.repo, "..", "beta-codex-1");
+        await until("the agent", () => inWindow(beta).snapshot.agents.length === 2);
+        const file = join(worktree, fx.file);
+        writeFileSync(file, readFileSync(file, "utf8").replace("A closing remark", "A final remark"));
+        beta.cli(["submit", "-t", "Remark"], { cwd: worktree });
+        const chosen = () => api.tree.ext.tree.selection[0]?.node?.item;
+        const shown = await until("the first proposal's row", () => chosen()?.agent === "codex-1", 10000).catch(() => false);
+        await sleep(1000);
+        const front = vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath;
+        check(
+          "an agent's first proposal is selected in the list, and the file in front stays",
+          shown && front === alpha.uri.fsPath,
+          JSON.stringify({ chosen: chosen()?.id, front }),
+        );
+
+        // A reply on a change already decided: the status bar has a way to it.
+        const { button } = api.tree.ext.replies;
+        for (const t of api.tree.ext.replies.threads()) api.tree.ext.replies.markRead(t.project, t.item ?? t.note);
+        beta.cli(["reply", first, "-m", "It is shorter."], { agent: true });
+        const said1 = await until(
+          "the button",
+          () => api.tree.ext.replies.threads().length === 1 && button.text === "$(comment-unresolved) 1 new reply",
+          8000,
+        ).catch(() => false);
+        void run("stet.showReplies"); // it ends with a message that waits for an answer
+        const label = await until(
+          "the change's diff",
+          () => {
+            const t = vscode.window.tabGroups.activeTabGroup.activeTab;
+            return t?.label.startsWith(`${first} `) && t.label.includes("before ↔ accepted") && t.label;
+          },
+          8000,
+        ).catch(() => null);
+        const inHistory = await until("the row in History", () => api.tree.ext.history.selection[0]?.node?.item?.id === first, 8000).catch(() => false);
+        check(
+          "New replies goes to a reply on a decided change, in History",
+          said1 && label && inHistory,
+          JSON.stringify({ said1, front: vscode.window.tabGroups.activeTabGroup.activeTab?.label, text: button.text, label, inHistory }),
+        );
+        check("and the button goes once it is read", !api.tree.ext.replies.threads().length, "");
+        await run("notifications.clearAll");
+        await run("workbench.action.closeAllEditors");
       },
     ],
     [

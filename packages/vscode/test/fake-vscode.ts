@@ -12,6 +12,15 @@ export const fake = {
   settings: new Map<string, unknown>(),
   statusMessages: [] as { text: string; ms: number | undefined }[],
   notifications: [] as string[],
+  /** What the next information messages answer (a button's text; undefined: dismissed). */
+  notificationAnswers: [] as unknown[],
+  /** The options the warnings were shown with (a modal's `detail`), as `warnings`. */
+  warningOptions: [] as unknown[],
+  /** The titles of the input boxes shown, and what the next ones answer (undefined: dismissed). */
+  inputTitles: [] as string[],
+  inputs: [] as (string | undefined)[],
+  /** `activeTabGroup.activeTab.input`. */
+  tab: undefined as unknown,
   /** Warnings and errors shown. */
   warnings: [] as string[],
   errors: [] as string[],
@@ -36,6 +45,11 @@ export const fake = {
     this.settings.clear();
     this.statusMessages.length = 0;
     this.notifications.length = 0;
+    this.notificationAnswers.length = 0;
+    this.warningOptions.length = 0;
+    this.inputTitles.length = 0;
+    this.inputs.length = 0;
+    this.tab = undefined;
     this.warnings.length = 0;
     this.errors.length = 0;
     this.quickPicks.length = 0;
@@ -150,6 +164,16 @@ export class Uri {
   }
 }
 
+export class TabInputText {
+  constructor(readonly uri: Uri) {}
+}
+export class TabInputTextDiff {
+  constructor(
+    readonly original: Uri,
+    readonly modified: Uri,
+  ) {}
+}
+
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 };
 
 /** A glob under a folder: `findFiles` lists every file under the folder (but .git's). */
@@ -212,10 +236,11 @@ export const window = {
   },
   async showInformationMessage(text: string) {
     fake.notifications.push(text);
-    return undefined;
+    return fake.notificationAnswers.shift();
   },
-  async showWarningMessage(text: string) {
+  async showWarningMessage(text: string, options?: unknown) {
     fake.warnings.push(text);
+    fake.warningOptions.push(options);
     const answer = fake.warningAnswers.shift();
     // A function: what the user does in the editor while the message is open.
     return typeof answer === "function" ? answer() : answer;
@@ -231,6 +256,13 @@ export const window = {
     const at = { line: 0, character: 0 };
     fake.editor = Object.assign({ document, selection: new Selection(at, at) }, { revealRange() {} });
     return fake.editor;
+  },
+  async showInputBox(options?: { title?: string }) {
+    fake.inputTitles.push(options?.title ?? "");
+    return fake.inputs.shift();
+  },
+  get tabGroups() {
+    return { activeTabGroup: { activeTab: { input: fake.tab }, viewColumn: 1, tabs: [] }, all: [] };
   },
   async showQuickPick(items: unknown, options?: { title?: string }) {
     fake.quickPickItems.push(items as unknown[]);

@@ -2,7 +2,7 @@
  * Text as the extension shows it: escaped for Markdown, cut to fit a row or inline, line breaks
  * and positions. No `vscode` import.
  */
-import { type InlineDiff, type Item, type ItemStatus, inlineDiff, oneLine, printable, profileByName } from "@stet/core";
+import { type InlineDiff, type Item, type ItemStatus, inlineDiff, oneLine, plural, printable, profileByName } from "@stet/core";
 
 export { oneLine };
 
@@ -16,6 +16,25 @@ export const STATUS_TEXT: Record<ItemStatus, string> = {
   superseded: "superseded",
   stale: "stale",
 };
+
+/**
+ * When something happened, short enough for a row: "just now", "5 min ago", "2 h ago", "3 days ago",
+ * then the date. "" for no date.
+ */
+export function ago(at: string, now = Date.now()): string {
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return "";
+  const min = Math.floor((now - t) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} h ago`;
+  const days = Math.floor(h / 24);
+  if (days < 14) return `${plural(days, "day")} ago`;
+  const d = new Date(t);
+  const year = d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" as const };
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...year });
+}
 
 /**
  * A label cut to `max` characters at a word, with "…": long agent names and round titles pushed

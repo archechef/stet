@@ -21,6 +21,7 @@ import {
   profileByName,
   profileHasPreview,
   roundOf,
+  undoneWith,
 } from "@stet/core";
 import { noLinks, STATUS_TEXT } from "./text.js";
 
@@ -42,6 +43,8 @@ export interface Snapshot {
 }
 
 export type Node =
+  /** Nothing waits for the user's decision any more and there is something to commit: the next step (Review panel only). */
+  | { type: "commit"; accepted: number }
   | { type: "agent"; agent: Agent }
   /** A reviewer note: an open one under its agent (Review panel), a resolved one under its agent's notes (History). */
   | { type: "note"; note: Note }
@@ -122,6 +125,12 @@ export function commandTarget<R extends Row = Row>(arg: unknown): CommandTarget<
 export const fromPanel = (arg: unknown): boolean => {
   const t = commandTarget(arg);
   return t.kind === "row" || (t.kind === "view" && t.view === "panel");
+};
+
+/** Of the rounds in `fresh` (just arrived), those of agents that had none before. */
+export const firstRounds = (changesets: readonly Pick<Changeset, "id" | "agent">[], fresh: readonly string[]): string[] => {
+  const before = new Set(changesets.filter((c) => !fresh.includes(c.id)).map((c) => c.agent));
+  return changesets.filter((c) => fresh.includes(c.id) && !before.has(c.agent)).map((c) => c.id);
 };
 
 const num = (id: string) => Number(id.slice(1));
@@ -208,6 +217,8 @@ export class TreeModel {
   private keeps(node: Node): boolean {
     const f = this.filter;
     if (filterIsEmpty(f)) return true;
+    // Not a change, but what to do next, whatever is shown.
+    if (node.type === "commit") return true;
     if (f!.project) return false; // another project's (filterFor)
     if (node.type === "item") return matchesFilter(node.item, f!);
     if (node.type === "note") {
@@ -276,17 +287,11 @@ export class TreeModel {
 
   private allChildren(node?: Node): Node[] {
     if (!node) {
-      return this.snap.agents
-        .filter(
-          (a) =>
-            (this.mode === "review" && a.state === "active") ||
-            this.snap.items.some((i) => i.agent === a.id && this.visible(i)) ||
-            this.resolvedNotes(a.id).length > 0,
-        )
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .map((agent) => ({ type: "agent", agent }));
+      return [...this.commitRow(), ...this.agentRows()];
     }
     switch (node.type) {
+      case "commit":
+        return [];
       case "agent":
         return [
           ...this.openNotes(node.agent.id).map((note): Node => ({ type: "note", note })),
@@ -320,6 +325,28 @@ export class TreeModel {
       case "item":
         return [];
     }
+  }
+
+  private agentRows(): Node[] {
+    return this.snap.agents
+      .filter(
+        (a) =>
+          (this.mode === "review" && a.state === "active") ||
+          this.snap.items.some((i) => i.agent === a.id && this.visible(i)) ||
+          this.resolvedNotes(a.id).length > 0,
+      )
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((agent) => ({ type: "agent", agent }));
+  }
+
+  /**
+   * The row that starts Finish review, once no change waits for the user: the step was only an icon
+   * in the title and a count in the status bar (usability review v0.25.0). Changes waiting for the
+   * agent's revision don't hold it back.
+   */
+  private commitRow(): Node[] {
+    const accepted = this.snap.uncommitted.length;
+    return this.mode === "review" && accepted && !this.snap.items.some((i) => i.status === "pending") ? [{ type: "commit", accepted }] : [];
   }
 
   /** An agent's rounds with something to show, the latest first. */
@@ -404,12 +431,32 @@ export class TreeModel {
 
   /**
    * "3 pending · 1 awaiting revision" for the open changes matching `pred`: those waiting for the
-   * agent's revision are not yours to review, as in the badge.
+   * agent's revision are not yours to review, as in the badge. While a filter hides some of them:
+   * "1 shown · 4 pending".
    */
   openText(pred: (i: Item) => boolean): string {
     const pending = this.snap.items.filter((i) => i.status === "pending" && pred(i)).length;
     const revising = this.snap.items.filter((i) => i.status === "needs_revision" && pred(i)).length;
-    return [`${pending} pending`, ...(revising ? [`${revising} awaiting revision`] : [])].join(" · ");
+    const live = this.snap.items.filter((i) => isLiveItem(i) && pred(i));
+    const hidden = this.hidden(live).length;
+    return [...(hidden ? [`${live.length - hidden} shown`] : []), `${pending} pending`, ...(revising ? [`${revising} awaiting revision`] : [])].join(" · ");
+  }
+
+  /** Of `items`, those the panel's filter hides. */
+  hidden(items: readonly Item[]): Item[] {
+    const f = this.filter;
+    return filterIsEmpty(f) ? [] : items.filter((i) => f!.project || !matchesFilter(i, f!));
+  }
+
+  /** "4", or "1 of 4 shown" while the filter hides some. */
+  countText(items: readonly Item[]): string {
+    const hidden = this.hidden(items).length;
+    return hidden ? `${items.length - hidden} of ${items.length} shown` : `${items.length}`;
+  }
+
+  /** What undoing the decision on `item` takes back, `item` first (core's rule). */
+  undoneWith(item: Item): Item[] {
+    return undoneWith(item, { item: (id) => this.item(id), group: (id) => this.group(id) });
   }
 
   /** How the decided changes matching `pred` were decided, e.g. "5 accepted · 2 rejected". */

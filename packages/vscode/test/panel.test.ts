@@ -74,12 +74,12 @@ describe("Replies you haven't seen", () => {
 });
 
 describe("A change that can't be found in your file", () => {
-  it("offers Reject and Revise first, and says Accept can't work", () => {
+  it("offers Reject and Request revision first, and says Accept can't work", () => {
     const m = model({}, [item("1.1", { groups: [] })]);
     const normal = changeActions(m, "/p", m.item("1.1")!).map((a) => a.label);
     expect(normal.slice(0, 2)).toEqual(["Accept", "Reject…"]);
     const lost = changeActions(m, "/p", m.item("1.1")!, { lost: true });
-    expect(lost.slice(0, 3).map((a) => a.label)).toEqual(["Reject…", "Revise…", "Accept"]);
+    expect(lost.slice(0, 3).map((a) => a.label)).toEqual(["Reject…", "Request revision…", "Accept"]);
     expect(lost[2]!.detail).toMatch(/^Can't work now/);
   });
 });
@@ -184,6 +184,7 @@ describe("the menus' when clauses and the rows' contextValue (code quality repor
     out.add(contextValueOf({ type: "agent", agent: { ...agent, state: "archived" } }, model({})));
     for (const state of ["open", "resolved"] as const) out.add(contextValueOf({ type: "note", note: { state } as Note }, model({})));
     out.add(contextValueOf({ type: "notes", agent }, model({})));
+    out.add(contextValueOf({ type: "commit", accepted: 1 }, model({})));
     out.add(contextValueOf({ type: "file", agent, file: "main.tex" }, model({})));
     out.add(contextValueOf({ type: "older", agent, file: "main.tex", rounds: 1, changes: 1, hidden: 1 }, model({})));
     for (const status of ["pending", "accepted"] as const) {
@@ -210,7 +211,7 @@ describe("the menus' when clauses and the rows' contextValue (code quality repor
 
   it("makes values of the documented form", () => {
     const form =
-      /^(agent\.active\.notify-(now|batched|off)|agent\.archived|note\.(open|resolved)|notes|changeset\.(live|done)|group\.(live|done)\.(linked|related|atomic)|part\.(live|done)|item\.live\.[a-z-]+(\.pdf|\.rendered)?|item\.done\.[a-z-]+(\.pdf)?(\.undo)?|file\.(live|done)|older)$/;
+      /^(agent\.active\.notify-(now|batched|off)|agent\.archived|note\.(open|resolved)|notes|commit|changeset\.(live|done)|group\.(live|done)\.(linked|related|atomic)|part\.(live|done)|item\.live\.[a-z-]+(\.pdf|\.rendered)?|item\.done\.[a-z-]+(\.pdf)?(\.undo)?|file\.(live|done)|older)$/;
     for (const v of values) expect(v).toMatch(form);
     expect(values).toContain("item.done.modify.pdf.undo");
     expect(values).toContain("item.live.modify");
@@ -237,7 +238,7 @@ describe("rowView (code quality report 6a517ae, long functions)", () => {
     const row = rowView({ type: "agent", agent }, m, { history: false, unread: 0 });
     expect(row).toMatchObject({
       label: "a",
-      description: "no proposals yet",
+      description: "no proposals yet: open its folder and give it a small task",
       icon: { id: "hubot" },
       contextValue: "agent.active.notify-batched",
       expand: "none",
