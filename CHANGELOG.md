@@ -19,6 +19,19 @@ Fixes from the usability review of 0.25.0:
 - **Proposed text in green** announced "now green" and ticked itself while the workspace's settings kept another colour. Stet now checks the colour in effect, says which settings set it before changing yours, and the tick shows what applies.
 - The README and the VS Code guide name Markdown among the project types throughout.
 
+Security: an agent's workspace could still reach outside itself through its private git folder.
+- **Links in place of git's files:** an agent can write its workspace's private git folder. Stet now opens the `HEAD`, `index` and `commondir` files there, and the workspace's `.git`, only as regular files of a sane size: a link is refused, so it can't make Stet take in or change a file elsewhere, and a named pipe can't make it wait forever.
+- **Files Stet merges its own entries into** in an agent's workspace (agent settings) are read the same way, without following links.
+
+Fixes from the follow-up testing of 0.25.0:
+- **Undo lost your wording.** Undoing a decision brought the change back with the agent's text, also when you had reworded it; your saved wording now comes back with it. History, and lists of decided changes, show the text you accepted, not the agent's.
+- **The preview of all changes in a project with several documents:** it names the document it shows, counts only that document's changes, and says in the list which changes are in another. Going to one of those says so and offers **Show …** for its document; following a selected change there did nothing. It also opens on the first page where the change is on none, the page box's error goes once a valid page is shown, and the buttons stay in view in a narrow panel.
+- **Missing packages:** a missing local Typst package no longer promises a download, and `stet preview` says how to build again once something is installed (`--retry`).
+- **Notes:** when a sync or submit is refused but a note came with the refusal, the agent is told that the note has arrived and won't be sent again, and how to answer with the tools it has; `stet status` and `stet_status` list its open notes. **Show note** on a note whose file was renamed or deleted says where it was and on what, and lets you attach it to the right file or passage.
+- **Review file** is offered only for files with changes in their text (it opened to "no changes" for an added or binary one), and its title counts what it shows and what it leaves out. A renamed binary file says so, with both names. Competing proposals for the same text, shown in your lines, say which is whose.
+- **Several projects in a window:** the **Undo** button names the project, as ids repeat. The filter lists agents and files per project (two `README.md` were one entry), and can show one project only.
+- **The command line's next steps:** `stet status` and `stet list` in your project folder name the workspaces there are, instead of asking you to create one. `stet review` suggests accepting only where something waits for you, and not in an agent's workspace. After `stet submit`, the `stet_group` tool is named only to agents that have it. `stet agent new` prints commands that run where `stet` isn't on the PATH. Accepting on another branch says how to switch back. The README's quick-start says that its ids are examples.
+
 - **Typst: Stet asks again about hidden proposals.** Tinymist turns VS Code's inline hints off in Typst files, which hides proposed text when word wrap is on. Stet offers to turn them back on, but versions up to 0.24.0 noted the question as answered as soon as it appeared, and 0.25.0 read that as **Leave it**: proposals stayed hidden without a word. Only **Leave it** is remembered now, and the old notes are ignored, so you are asked once more.
 
 ## 0.25.0 — 2026-12-08

@@ -4,7 +4,7 @@ import { foldPath, type Item, isLiveItem, parsePartId, partId } from "@stet/core
 import * as vscode from "vscode";
 import type { El } from "./common.js";
 import type { StetExtension } from "./extension.js";
-import { documentOrder, filterIsEmpty, filterText, nextItemIndex, type PanelFilter, type TreeMode } from "./model.js";
+import { documentOrder, filterFor, filterIsEmpty, filterText, nextItemIndex, type PanelFilter, type TreeMode } from "./model.js";
 import type { Project } from "./project.js";
 import { rowView } from "./rows.js";
 import { setting } from "./settings.js";
@@ -61,7 +61,8 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
           .model(ps[0]!, mode)
           .children()
           .map((node) => ({ project: ps[0]!, node }));
-      return ps.map((project) => ({ project }));
+      const only = mode === "review" ? this.filter?.project?.path : undefined;
+      return ps.filter((p) => !only || p.mainPath === only).map((project) => ({ project }));
     }
     return this.ext
       .model(el.project, mode)
@@ -324,7 +325,7 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
   /** Show only the changes matching `f` in the Review panel (null: all of them). */
   async setFilter(f: PanelFilter | null): Promise<void> {
     this.filter = filterIsEmpty(f) ? null : f;
-    for (const [key, m] of this.ext.models) if (key.startsWith("review|")) m.filter = this.filter;
+    for (const [key, m] of this.ext.models) if (key.startsWith("review|")) m.filter = filterFor(this.filter, key.slice("review|".length));
     await vscode.commands.executeCommand("setContext", "stet.filtered", !!this.filter);
     this.showPanelMessage();
     this.treeChanged.fire(undefined);
@@ -337,9 +338,32 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
     const cur = this.filter ?? {};
     type Pick = vscode.QuickPickItem & { set?: PanelFilter; search?: true; clear?: true };
     const mark = (on: boolean) => (on ? "$(check) " : "");
-    const agents = [...new Set(live.map((i) => i.agent))].sort();
-    const files = [...new Set(live.map((i) => i.file))].sort();
-    const count = (pred: (i: Item) => boolean) => `${live.filter(pred).length} pending`;
+    const count = (pred: (i: Item) => boolean, of = live) => `${of.filter(pred).length} pending`;
+    // With several projects, an agent or file is one project's: two README.md were one entry, and
+    // choosing it showed both projects (follow-up testing cdb7007).
+    const several = ps.length > 1;
+    const withName = (key: "agent" | "file"): Pick[] =>
+      ps
+        .flatMap((p) => {
+          const own = p.snapshot.items.filter(isLiveItem);
+          const project = several ? { path: p.mainPath, name: p.name } : undefined;
+          return [...new Set(own.map((i) => i[key]))].map((value) => {
+            const on = cur[key] === value && (!several || cur.project?.path === p.mainPath);
+            // Of another project than the filter's: its agent or file goes too, as nothing would match.
+            const { agent: _a, file: _f, ...rest } = cur;
+            const base = project && cur.project && cur.project.path !== p.mainPath ? rest : cur;
+            return {
+              value,
+              pick: {
+                label: `${mark(on)}${value}`,
+                description: `${several ? `${p.name} · ` : ""}${count((i) => i[key] === value, own)}`,
+                set: { ...base, [key]: on ? undefined : value, ...(project && !on ? { project } : {}) },
+              },
+            };
+          });
+        })
+        .sort((a, b) => (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
+        .map((x) => x.pick);
     const picks: Pick[] = [
       {
         label: "$(search) Search the changes…",
@@ -347,18 +371,25 @@ export class ReviewTree implements vscode.TreeDataProvider<El> {
         search: true,
       },
       ...(this.filter ? [{ label: "$(clear-all) Show everything", clear: true } as Pick] : []),
+      ...(several
+        ? [
+            { label: "Projects", kind: vscode.QuickPickItemKind.Separator },
+            ...ps.map((p): Pick => {
+              const on = cur.project?.path === p.mainPath;
+              // An agent or file picked belongs to the project picked with it: dropped here.
+              const { agent: _a, file: _f, ...rest } = cur;
+              return {
+                label: `${mark(on)}${p.name}`,
+                description: count(() => true, p.snapshot.items.filter(isLiveItem)),
+                set: { ...rest, project: on ? undefined : { path: p.mainPath, name: p.name } },
+              };
+            }),
+          ]
+        : []),
       { label: "Agents", kind: vscode.QuickPickItemKind.Separator },
-      ...agents.map(
-        (a): Pick => ({
-          label: `${mark(cur.agent === a)}${a}`,
-          description: count((i) => i.agent === a),
-          set: { ...cur, agent: cur.agent === a ? undefined : a },
-        }),
-      ),
+      ...withName("agent"),
       { label: "Files", kind: vscode.QuickPickItemKind.Separator },
-      ...files.map(
-        (f): Pick => ({ label: `${mark(cur.file === f)}${f}`, description: count((i) => i.file === f), set: { ...cur, file: cur.file === f ? undefined : f } }),
-      ),
+      ...withName("file"),
       { label: "Status", kind: vscode.QuickPickItemKind.Separator },
       { label: `${mark(cur.status === "pending")}Waiting for you`, set: { ...cur, status: cur.status === "pending" ? undefined : "pending" } },
       {

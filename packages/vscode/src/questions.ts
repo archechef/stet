@@ -184,3 +184,12 @@ export function resolveNotesQuestion(notes: readonly Pick<Note, "id" | "agent">[
     detail: `Your ${notes.length === 1 ? "note" : "notes"} for ${agents.join(", ")}. Resolved notes move to History, where you can reopen them.`,
   };
 }
+
+/**
+ * What a file's review shows, for its title: "3 proposed changes", or how many of them and why not
+ * the rest, which the title counted too (follow-up testing cdb7007).
+ */
+export function reviewCount(all: number, overlapping: number, notFound: number): string {
+  const left = [...(overlapping ? [`${overlapping} overlapping`] : []), ...(notFound ? [`${notFound} not found`] : [])];
+  return left.length ? `${all - overlapping - notFound} of ${all} proposed changes shown · ${left.join(" · ")}` : plural(all, "proposed change");
+}

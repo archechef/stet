@@ -246,6 +246,35 @@ export function once<T extends { at: vscode.Position; text: string }>(list: T[])
   return list.filter((i) => first(seen, i));
 }
 
+/** New text as it goes inline: where, whose, and the span of its change. */
+export interface Inserted {
+  at: vscode.Position;
+  text: string;
+  id: string;
+  span: { start: { line: number; character: number }; end: { line: number; character: number } };
+}
+
+/**
+ * The new text to show inline, each once (`once`). Where changes compete for the same passage,
+ * theirs say whose they are ("1.1: efficient · 2.1: reliable"): two alternatives read as one
+ * replacement, "efficientreliable" (follow-up testing cdb7007).
+ */
+export function alternatives(list: readonly Inserted[], max: number): { at: vscode.Position; text: string; id: string }[] {
+  const before = (a: { line: number; character: number }, b: { line: number; character: number }) =>
+    a.line < b.line || (a.line === b.line && a.character < b.character);
+  const same = (a: { line: number; character: number }, b: { line: number; character: number }) => a.line === b.line && a.character === b.character;
+  const compete = (a: Inserted, b: Inserted) => a.id !== b.id && (same(a.at, b.at) || (before(a.span.start, b.span.end) && before(b.span.start, a.span.end)));
+  const shown = once([...list]);
+  const taken = new Set<string>();
+  return shown.map((i) => {
+    if (!shown.some((o) => compete(i, o))) return { at: i.at, text: ghostText(i.text, max), id: i.id };
+    const place = `${i.at.line}:${i.at.character}`;
+    const label = `${taken.has(place) ? " · " : ""}${i.id}: `;
+    taken.add(place);
+    return { at: i.at, text: label + ghostText(i.text, Math.max(1, max - label.length)), id: i.id };
+  });
+}
+
 /**
  * The area a change's hover answers to: the change plus the word before and after it (up to 30
  * characters each), so a short change, or an insertion that takes no room, is easy to hit.
@@ -337,7 +366,10 @@ export class EditorIntegration
     const project = this.host.projectFor(ed.document.uri);
     const all = located.map(({ item, range }) => {
       const m = marks(ed.document, item, range, project);
-      return item.move && !movesOut(item) ? { ...m, inserted: [] } : m;
+      return {
+        removed: m.removed,
+        inserted: item.move && !movesOut(item) ? [] : m.inserted.map((i) => ({ ...i, id: item.id, span: range })),
+      };
     });
     ed.setDecorations(
       this.removed,
@@ -348,9 +380,12 @@ export class EditorIntegration
       this.inserted,
       usesHints(ed.document.uri)
         ? []
-        : once(all.flatMap((m) => m.inserted)).map((i) => ({
+        : alternatives(
+            all.flatMap((m) => m.inserted),
+            max,
+          ).map((i) => ({
             range: new vscode.Range(i.at, i.at),
-            renderOptions: { after: { contentText: ghostText(i.text, max) } },
+            renderOptions: { after: { contentText: i.text } },
           })),
     );
     const notes = this.moveNotes(ed.document, located);
@@ -382,17 +417,20 @@ export class EditorIntegration
     const max = inlineMax(doc.uri);
     const hints: vscode.InlayHint[] = [];
     const project = this.host.projectFor(doc.uri);
-    const shown = new Set<string>();
+    const items = new Map<string, Item>();
+    const all: Inserted[] = [];
     for (const { item, range: span } of await this.locator.locate(doc)) {
       if (!item.newText || item.move || !range.intersection(span)) continue;
-      for (const ins of marks(doc, item, span, project).inserted) {
-        if (!range.contains(ins.at) || !first(shown, ins)) continue;
-        // Kind "parameter": its colour can be set apart from other hints (Stet: Highlight proposed text).
-        const hint = new vscode.InlayHint(ins.at, ghostText(ins.text, max), vscode.InlayHintKind.Parameter);
-        // The tooltip is the change's full hover (actions, PDF preview), made when it's hovered.
-        this.hintItems.set(hint, { uri: doc.uri, item });
-        hints.push(hint);
-      }
+      items.set(item.id, item);
+      all.push(...marks(doc, item, span, project).inserted.map((i) => ({ ...i, id: item.id, span })));
+    }
+    for (const ins of alternatives(all, max)) {
+      if (!range.contains(ins.at)) continue;
+      // Kind "parameter": its colour can be set apart from other hints (Stet: Highlight proposed text).
+      const hint = new vscode.InlayHint(ins.at, ins.text, vscode.InlayHintKind.Parameter);
+      // The tooltip is the change's full hover (actions, PDF preview), made when it's hovered.
+      this.hintItems.set(hint, { uri: doc.uri, item: items.get(ins.id)! });
+      hints.push(hint);
     }
     return hints;
   }

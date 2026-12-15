@@ -37,6 +37,7 @@ import {
   type CommandTarget,
   chooseTarget,
   commandTarget,
+  filterFor,
   isCancelled,
   type PanelFilter,
   projectOfQuery,
@@ -511,7 +512,15 @@ export class StetExtension implements Host, vscode.Disposable {
     if (!m)
       this.models.set(
         key,
-        (m = new TreeModel(p.snapshot, mode, mode === "review" ? this.panel.filter : null, p.profile, p.effect, () => this.treeView(p), p.pdfPreview)),
+        (m = new TreeModel(
+          p.snapshot,
+          mode,
+          mode === "review" ? filterFor(this.panel.filter, p.mainPath) : null,
+          p.profile,
+          p.effect,
+          () => this.treeView(p),
+          p.pdfPreview,
+        )),
       );
     return m;
   }

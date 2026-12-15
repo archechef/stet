@@ -137,12 +137,24 @@ export type TreeMode = "review" | "history";
 export interface PanelFilter {
   agent?: string;
   file?: string;
+  /** In a window with several projects: only this one's changes (its folder, and its name to show). */
+  project?: { path: string; name: string };
   status?: "pending" | "needs_revision";
   /** Words to find in a change: its id, file, old and new text, the agent's note, the conversation. */
   text?: string;
 }
 
-export const filterIsEmpty = (f: PanelFilter | null | undefined): boolean => !f || (!f.agent && !f.file && !f.status && !f.text?.trim());
+export const filterIsEmpty = (f: PanelFilter | null | undefined): boolean => !f || (!f.agent && !f.file && !f.project && !f.status && !f.text?.trim());
+
+/**
+ * The panel's filter for one project's tree: the part about the project is settled here, as a tree
+ * knows only its own changes. Left in the filter, it means "another project": nothing is shown.
+ */
+export function filterFor(f: PanelFilter | null, path: string): PanelFilter | null {
+  if (!f?.project || f.project.path !== path) return f;
+  const { project: _, ...rest } = f;
+  return rest;
+}
 
 export function matchesFilter(i: Item, f: PanelFilter): boolean {
   if (f.agent && i.agent !== f.agent) return false;
@@ -161,6 +173,7 @@ export function filterText(f: PanelFilter): string {
   return [
     ...(f.agent ? [`agent ${f.agent}`] : []),
     ...(f.file ? [f.file] : []),
+    ...(f.project ? [`in ${f.project.name}`] : []),
     ...(f.status ? [f.status === "pending" ? "waiting for you" : "waiting for the agent"] : []),
     ...(f.text?.trim() ? [`“${f.text.trim()}”`] : []),
   ].join(" · ");
@@ -195,6 +208,7 @@ export class TreeModel {
   private keeps(node: Node): boolean {
     const f = this.filter;
     if (filterIsEmpty(f)) return true;
+    if (f!.project) return false; // another project's (filterFor)
     if (node.type === "item") return matchesFilter(node.item, f!);
     if (node.type === "note") {
       const q = f!.text?.trim().toLowerCase();

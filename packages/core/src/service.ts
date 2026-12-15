@@ -92,6 +92,9 @@ export interface AgentStatus {
   /** Reviewer notes waiting for the agent's next sync (§7.8). */
   notesWaiting: number;
 
+  /** Reviewer notes the agent has, not resolved yet. */
+  notesOpen: string[];
+
   /** Its accepted items that its copy lacks: the review base could not apply them (see `missingFromBase`). */
   missingAccepted: string[];
 }
@@ -899,7 +902,7 @@ export class Stet {
       const it = await this.store.getItem(r.id);
       if (!it) continue;
       if (isLive(it.status)) {
-        this.setStatus(it, "accepted", "user", note, r.decision ? { decision: r.decision } : {});
+        this.setStatus(it, "accepted", "user", note, { decision: r.decision, draft: it.draft });
         delete it.acceptFailed;
         delete it.draft;
         it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null, ...(r.headBlob !== undefined ? { headBlob: r.headBlob } : {}) };
@@ -929,7 +932,7 @@ export class Stet {
     return { accepted, stale };
   }
 
-  setStatus(item: Item, status: ItemStatus, by: HistoryEntry["by"], note?: string, extra: Pick<HistoryEntry, "decision" | "staleBy"> = {}) {
+  setStatus(item: Item, status: ItemStatus, by: HistoryEntry["by"], note?: string, extra: Pick<HistoryEntry, "decision" | "staleBy" | "draft"> = {}) {
     item.status = status;
     item.history.push({
       at: now(),
@@ -938,6 +941,7 @@ export class Stet {
       ...(note ? { note } : {}),
       ...(extra.decision ? { decision: extra.decision } : {}),
       ...(extra.staleBy ? { staleBy: extra.staleBy } : {}),
+      ...(extra.draft !== undefined ? { draft: extra.draft } : {}),
     });
   }
 
@@ -1413,6 +1417,16 @@ export class Stet {
   /** {@link Notes.replyNote} */
   replyNote(...a: Parameters<Notes["replyNote"]>): ReturnType<Notes["replyNote"]> {
     return this.noteOps.replyNote(...a);
+  }
+
+  /** {@link Notes.notePlaces} */
+  notePlaces(...a: Parameters<Notes["notePlaces"]>): ReturnType<Notes["notePlaces"]> {
+    return this.noteOps.notePlaces(...a);
+  }
+
+  /** {@link Notes.moveNote} */
+  moveNote(...a: Parameters<Notes["moveNote"]>): ReturnType<Notes["moveNote"]> {
+    return this.noteOps.moveNote(...a);
   }
 
   /** {@link Notes.resolveNote} */

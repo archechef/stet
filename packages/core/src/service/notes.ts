@@ -1,8 +1,11 @@
 /** Reviewer notes (§7.8): a note to one agent on a passage, its replies, and delivering it. */
+import { join } from "node:path";
+import { extname } from "node:path/posix";
 import { anchor, captureContext, type Span } from "../anchor.js";
 import { notFound, StetError } from "../errors.js";
 import type { Agent, Note } from "../model.js";
 import type { DeliveredNote } from "../notes.js";
+import { pathExists } from "../paths.js";
 import { readInside } from "../safefs.js";
 import type { Stet } from "../service.js";
 import { isSafeRepoPath, lineOf, lineRange, toLf } from "../text.js";
@@ -91,6 +94,41 @@ export class Notes {
         agent: n.agent,
         data: { note: n.id, file: n.file, text: text.trim() },
       });
+      return n;
+    });
+  }
+
+  /**
+   * The project's files a note could be on now that its own is gone (renamed, say), those that
+   * hold its passage first. Only the files of the same kind are read for it; the reviewer picks.
+   */
+  async notePlaces(id: string): Promise<{ file: string; holds: boolean }[]> {
+    const n = await this.getNote(id);
+    const list = (await this.stet.repo.tryRun(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])) ?? "";
+    const view = this.stet.workingView();
+    const kind = extname(n.file).toLowerCase();
+    const out: { file: string; holds: boolean }[] = [];
+    for (const file of [...new Set(list.split("\0").filter(Boolean))].sort()) {
+      if (file === n.file || !isSafeRepoPath(file) || !(await pathExists(join(this.stet.mainPath, file)))) continue;
+      const text = extname(file).toLowerCase() === kind ? (await view.read(file).catch(() => null))?.text : undefined;
+      out.push({ file, holds: text !== undefined && this.locateNoteInText(n, text) !== null });
+    }
+    return out.sort((a, b) => Number(b.holds) - Number(a.holds));
+  }
+
+  /** Put a note on another passage: `start`–`end` of `file`, whose text as the reviewer sees it is `text`. Its thread stays. */
+  async moveNote(id: string, to: { file: string; start: number; end: number; text: string }): Promise<Note> {
+    return this.stet.store.withLock(async () => {
+      const n = await this.getNote(id);
+      const file = to.file.replace(/\\/g, "/");
+      if (!isSafeRepoPath(file)) throw new StetError(`'${to.file}' is not a file in the project.`);
+      const text = toLf(to.text);
+      if (to.start < 0 || to.end > text.length || to.start >= to.end) throw new StetError("Select the passage the note is about first.");
+      n.file = file;
+      n.text = text.slice(to.start, to.end);
+      n.range = { start: to.start, end: to.end };
+      n.context = captureContext(text, to.start, to.end);
+      await this.stet.store.putNote(n);
       return n;
     });
   }

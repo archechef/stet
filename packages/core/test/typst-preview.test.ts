@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { defaultConfig, validateConfig } from "../src/config.js";
 import { TYPST } from "../src/lang/index.js";
@@ -223,7 +223,25 @@ describe("Typst previews: diagnostics and words", () => {
       "main.typ:3:7: error: file not found (searched at /work/x.png)",
     ].join("\n");
     expect(missingFiles(log)).toEqual(["@preview/cetz:0.3.1", "@local/mytemplate:0.1.0"]);
-    expect(TS.installHint({ status: "ready", isolation: "container", message: "" }, false)).toMatch(/Typst package cache/);
+    expect(TS.installHint({ status: "ready", isolation: "container", message: "" }, false, ["@preview/cetz:0.3.1"])).toMatch(
+      /Typst package cache.*downloads it/,
+    );
+  });
+
+  it("doesn't promise a download of a local package (follow-up testing cdb7007)", () => {
+    const hint = (...files: string[]) => TS.installHint({ status: "ready", isolation: "container", message: "" }, false, files);
+    vi.stubEnv("TYPST_PACKAGE_PATH", resolve("/my/typst"));
+    try {
+      const own = hint("@local/mytemplate:0.1.0");
+      expect(own).toContain("Typst doesn't download it");
+      expect(own).toContain(join(resolve("/my/typst"), "local", "mytemplate", "0.1.0"));
+      expect(own).not.toMatch(/downloads/);
+      const both = hint("@preview/cetz:0.3.1", "@acme/style:1.0.0");
+      expect(both).toContain(join("acme", "style", "1.0.0"));
+      expect(both).toMatch(/downloads @preview packages/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("takes the words markup typesets, not code, labels or maths", () => {

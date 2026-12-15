@@ -142,6 +142,8 @@ export interface DocumentChange {
   file: string;
   after: ChangeSpot | null;
   before: ChangeSpot | null;
+  /** Not in this document: the one its file belongs to. */
+  document?: string;
 }
 
 /**
@@ -452,14 +454,39 @@ export class PreviewBuilder {
       (cached.status !== "ready" ||
         (cached.marksVersion === MARKS_VERSION && cached.key === basename(itemDir) && cached.base === req.base && Array.isArray(cached.sync)));
     const redo = opts.retry !== undefined && !!cached && (cached.status !== "ready" || !!cached.warning);
-    if (usable && !redo) return cached;
-    return this.once(itemDir, async () => {
+    if (usable && !redo) return this.withDocuments(cached, seen);
+    const built = await this.once(itemDir, async () => {
       const base = await this.once(join(baseDir, `base-${doc}`), () => this.buildBase(req.base, baseDir, root, opts.retry));
       const result = await this.buildDocument(req, base, baseDir, itemDir, opts.retry);
       await mkdir(itemDir, { recursive: true });
       await replaceFile(join(itemDir, "result.json"), JSON.stringify(result.status === "ready" ? { ...result, marksVersion: MARKS_VERSION } : result));
       return result;
     });
+    return this.withDocuments(built, seen);
+  }
+
+  /**
+   * For a change on none of the pages whose file is only in another document: that document. The
+   * preview had nothing to say about such a change (follow-up testing cdb7007). Worked out each
+   * time, not kept with the pages: which document a file is in can change without them.
+   */
+  private withDocuments(r: DocumentPreviewResult, files: Map<string, string>): DocumentPreviewResult {
+    if (r.status !== "ready" || !this.ts.documents) return r;
+    const of = new Map<string, string | undefined>();
+    const other = (file: string): string | undefined => {
+      if (!of.has(file)) {
+        const docs = this.ts.documents!(files, file);
+        of.set(file, !docs.length || docs.includes(r.root) ? undefined : (this.ts.detectRoot(files, this.cfg, file) ?? docs[0]));
+      }
+      return of.get(file);
+    };
+    return {
+      ...r,
+      changes: r.changes.map(({ document: _, ...c }) => {
+        const doc = c.after || c.before ? undefined : other(c.file);
+        return doc && doc !== r.root ? { ...c, document: doc } : c;
+      }),
+    };
   }
 
   private async buildDocument(
@@ -873,7 +900,7 @@ export class PreviewBuilder {
   private failure(cause: "base" | "change", message: string, log: string): PreviewResult {
     const m = this.missingIn(log);
     const say = m.missing
-      ? ` ${m.missing.files.join(", ")} ${m.missing.files.length === 1 ? "isn't" : "aren't"} in ${this.ts.installHint(this.env, m.missing.extras)}.`
+      ? ` ${m.missing.files.join(", ")} ${m.missing.files.length === 1 ? "isn't" : "aren't"} in ${this.ts.installHint(this.env, m.missing.extras, m.missing.files)}.`
       : "";
     return { status: "failed", cause, message: message + say, log: this.ts.excerpt(log), typesetter: this.ts.name, ...m };
   }

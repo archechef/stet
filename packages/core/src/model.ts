@@ -180,7 +180,8 @@ export interface ThreadEntry {
  * One status change of an item. `decision`: the reviewer's accept or reject this came from, shared
  * by everything it decided (undone together). `staleBy`: the accepted items whose accept made this
  * one stale (ids, comma-separated), so undoing them makes it pending again once none of them is
- * accepted any more.
+ * accepted any more. `draft`: the reviewer's saved wording (`Item.draft`) when they decided, which
+ * Undo gives back.
  */
 export interface HistoryEntry {
   at: string;
@@ -189,6 +190,7 @@ export interface HistoryEntry {
   note?: string;
   decision?: string;
   staleBy?: string;
+  draft?: string;
 }
 
 export interface Item {
@@ -279,6 +281,9 @@ export type Accepted<T extends Pick<Item, "status" | "resolution"> = Item> = T &
 
 /** Whether an item is accepted (and so has a resolution). */
 export const isAccepted = <T extends Pick<Item, "status" | "resolution">>(it: T): it is Accepted<T> => it.status === "accepted" && !!it.resolution;
+
+/** An item for a label: an accepted one with the text it was accepted with, which may be the reviewer's. */
+export const asDecided = (it: Item): Item => (isAccepted(it) && it.kind === "modify" ? { ...it, newText: it.resolution.appliedText } : it);
 
 /** Whether an item is accepted and its accept not committed yet: in the working copy only. */
 export const isUncommitted = <T extends Pick<Item, "status" | "resolution">>(it: T): it is Accepted<T> => isAccepted(it) && !it.resolution.committed;

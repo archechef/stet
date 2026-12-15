@@ -1,5 +1,5 @@
 /** Reviewer notes (spec §7.8) and replies in comment threads. */
-import { isNoteId, type Note, plural } from "@stet/core";
+import { isNoteId, type Note, oneLine, plural } from "@stet/core";
 import * as vscode from "vscode";
 import { announce } from "../announce.js";
 import { StetComment, type Threads } from "../comments.js";
@@ -8,6 +8,9 @@ import type { StetExtension } from "../extension.js";
 import type { Project } from "../project.js";
 import { resolveNotesQuestion } from "../questions.js";
 import { LineIndex, toLf } from "../text.js";
+
+/** The passage a note was left on, for a message. */
+const passageText = (n: Note): string => (n.text.trim() ? `It was left on “${oneLine(n.text, 200)}”.` : "It was left on an empty line.");
 
 export class NoteCommands {
   constructor(private readonly ext: StetExtension) {}
@@ -191,6 +194,11 @@ export class NoteCommands {
     const t = this.noteTarget(arg);
     if (!t) return;
     this.ext.replies.markRead(t.project, t.note);
+    const gone = await vscode.workspace.fs.stat(t.project.fileUri(t.note.file)).then(
+      () => false,
+      (e: unknown) => e instanceof vscode.FileSystemError && e.code === "FileNotFound",
+    );
+    if (gone) return this.reattachNote(t);
     const doc = await vscode.workspace.openTextDocument(t.project.fileUri(t.note.file));
     const text = toLf(doc.getText());
     const span = t.project.stet.locateNoteInText(t.note, text);
@@ -201,7 +209,64 @@ export class NoteCommands {
     const ed = await vscode.window.showTextDocument(doc, { preserveFocus: true, preview: true, viewColumn: this.ext.navigation.columnFor(doc.uri) });
     ed.selection = new vscode.Selection(range.start, range.end);
     ed.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    if (!span) void vscode.window.showInformationMessage(`The passage of ${t.note.id} is no longer in ${t.note.file}.`);
+    if (!span) await this.attachToSelection(t, `The passage of ${t.note.id} is no longer in ${t.note.file}. ${passageText(t.note)}`);
+  }
+
+  /**
+   * The note's file is gone (renamed or deleted): VS Code's own message about it led nowhere
+   * (follow-up testing cdb7007). Says where the note was and on what, and lets the reviewer pick
+   * its file now; those that hold the passage come first, marked, and none is taken by itself.
+   */
+  private async reattachNote(t: { project: Project; note: Note }): Promise<void> {
+    const { project: p, note } = t;
+    const choose = "Choose its file…";
+    const go = await vscode.window.showWarningMessage(
+      `${note.id} is on ${note.file}, which isn't in the project any more (renamed or deleted?). ${passageText(note)} Your note: “${oneLine(note.body, 120)}”`,
+      choose,
+    );
+    if (go !== choose) return;
+    const places = await p.stet.notePlaces(note.id);
+    const pick = await vscode.window.showQuickPick(
+      places.map((f) => ({ label: f.file, ...(f.holds ? { description: "has the passage" } : {}) })),
+      { title: `Which file is ${note.file} now?`, placeHolder: `${note.id} is attached to the passage there` },
+    );
+    if (!pick) return;
+    const doc = await vscode.workspace.openTextDocument(p.fileUri(pick.label));
+    const text = toLf(doc.getText());
+    const span = p.stet.locateNoteInText(note, text);
+    if (span) {
+      if (await this.moveNote(p, note, pick.label, { ...span, text })) await this.showNote(note.id);
+      return;
+    }
+    await vscode.window.showTextDocument(doc, { preview: true, viewColumn: this.ext.navigation.columnFor(doc.uri) });
+    await this.attachToSelection(t, `${pick.label} doesn't have the passage of ${note.id}. ${passageText(note)}`);
+  }
+
+  /** Offer to put a note whose passage isn't found on what the reviewer selects instead. */
+  private async attachToSelection(t: { project: Project; note: Note }, why: string): Promise<void> {
+    const attach = "Attach to selection";
+    // The message stays while the passage is selected in the editor.
+    if ((await vscode.window.showWarningMessage(`${why} Select where it belongs now, then choose ${attach}.`, attach)) !== attach) return;
+    const ed = vscode.window.activeTextEditor;
+    const file = ed && this.ext.projectFor(ed.document.uri) === t.project ? t.project.relPath(ed.document.uri) : null;
+    if (!ed || !file || ed.selection.isEmpty)
+      return void vscode.window.showInformationMessage(
+        `${t.note.id} stays where it was: select the passage in a file of the project first, then choose Show note again.`,
+      );
+    const text = toLf(ed.document.getText());
+    const idx = new LineIndex(text);
+    const { start, end } = ed.selection;
+    const to = { start: idx.offset(start.line, start.character), end: idx.offset(end.line, end.character), text };
+    await this.moveNote(t.project, t.note, file, to);
+  }
+
+  private async moveNote(p: Project, note: Note, file: string, to: { start: number; end: number; text: string }): Promise<boolean> {
+    const ok = await this.ext.run(p, async () => {
+      await p.stet.moveNote(note.id, { file, start: to.start, end: to.end, text: to.text });
+      return true;
+    });
+    if (ok) announce(`$(note) ${note.id} is attached to ${file} now.`);
+    return !!ok;
   }
 
   async replyThread(reply: vscode.CommentReply, threads: Threads): Promise<void> {

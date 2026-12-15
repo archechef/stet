@@ -203,6 +203,16 @@ describe("labels and text", () => {
     expect(itemLabel(item("S1", "C1", { kind: "rename-file", oldFile: "a.tex", file: "b.tex" }))).toBe("S1  rename a.tex → b.tex");
   });
 
+  it("labels an accepted change with the text it was accepted with, yours included (follow-up testing cdb7007)", () => {
+    const resolution = { appliedText: "puzzle", edited: true, committed: null };
+    const it1 = item("S1", "C1", { oldText: "problem", newText: "task", status: "accepted", resolution });
+    expect(itemLabel(it1)).toBe("S1  “problem” → “puzzle”");
+    expect(itemSpoken(it1)).toContain("puzzle");
+    // Taken as a deletion in your version.
+    expect(itemLabel({ ...it1, resolution: { ...resolution, appliedText: "" } })).toBe("S1  − “problem”");
+    expect(itemLabel({ ...it1, status: "rejected", resolution: null })).toBe("S1  “problem” → “task”");
+  });
+
   it("makes ghost text single-line and bounded", () => {
     expect(ghostText("a\nb")).toBe("a ⏎ b");
     // Whitespace alone (a paragraph split or joined) is shown, not an invisible space.

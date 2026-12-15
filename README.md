@@ -78,9 +78,10 @@ In your LaTeX, Typst, Lean or Markdown project (a git repository with at least o
 stet init                             # set up Stet (and git hooks)
 stet agent new claude-1 --kind claude-code   # or --kind codex; any other agent: --kind other
                                       # prints the workspace folder and how to start the agent there
-stet review                           # what the agent proposed
-stet accept 2.1 2.2                   # round 2, changes 1 and 2; or a whole group: stet accept G1
-stet reject 2.3 -m "keep the original formula"
+stet review                           # what the agent proposed, each change with its id
+# 1.1, 1.2 and 1.3 below are examples: use the ids `stet review` lists
+stet accept 1.1 1.2                   # round 1, changes 1 and 2; or a whole group: stet accept G1
+stet reject 1.3 -m "keep the original formula"
 stet commit -m "Polish the introduction"   # commits the files whole, your own edits in them too
 ```
 

@@ -4,7 +4,7 @@
  * import `fake` from here to set settings and read what was shown.
  */
 
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 export const fake = {
@@ -21,6 +21,10 @@ export const fake = {
   quickPickTitles: [] as string[],
   /** What the next warnings answer (a button's text; undefined: dismissed). */
   warningAnswers: [] as unknown[],
+  /** The items the quick picks offered. */
+  quickPickItems: [] as unknown[][],
+  /** `window.activeTextEditor`: the last one shown. */
+  editor: undefined as { document: { uri: Uri; getText(): string }; selection: Selection } | undefined,
   /** Context keys set with `setContext`. */
   context: new Map<string, unknown>(),
   /** `workspace.textDocuments`. */
@@ -36,12 +40,15 @@ export const fake = {
     this.errors.length = 0;
     this.quickPicks.length = 0;
     this.quickPickTitles.length = 0;
+    this.quickPickItems.length = 0;
+    this.editor = undefined;
     this.warningAnswers.length = 0;
     this.context.clear();
     this.documents.length = 0;
   },
 };
 
+export const QuickPickItemKind = { Separator: -1, Default: 0 };
 export const StatusBarAlignment = { Left: 1, Right: 2 };
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
 export const CommentMode = { Editing: 0, Preview: 1 };
@@ -70,6 +77,26 @@ export class Range {
   }
 }
 
+export class Selection extends Range {
+  constructor(start: { line: number; character: number }, end: { line: number; character: number }) {
+    super(start.line, start.character, end.line, end.character);
+  }
+  get isEmpty() {
+    return this.startLine === this.endLine && this.startCharacter === this.endCharacter;
+  }
+}
+
+export const TextEditorRevealType = { InCenterIfOutsideViewport: 2 };
+
+export class FileSystemError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
 export const commands = {
   async executeCommand(command: string, ...args: unknown[]) {
     if (command === "setContext") fake.context.set(String(args[0]), args[1]);
@@ -86,6 +113,18 @@ export class Disposable {
   dispose() {
     this.fn();
   }
+}
+
+export class EventEmitter<T> {
+  private readonly fns: ((e: T) => void)[] = [];
+  event = (fn: (e: T) => void) => {
+    this.fns.push(fn);
+    return new Disposable();
+  };
+  fire(e: T) {
+    for (const f of this.fns) f(e);
+  }
+  dispose() {}
 }
 
 export class Uri {
@@ -129,6 +168,19 @@ function filesUnder(dir: string): string[] {
 
 export const workspace = {
   workspaceFolders: undefined as unknown[] | undefined,
+  fs: {
+    async stat(u: Uri) {
+      try {
+        return statSync(u.fsPath);
+      } catch (e) {
+        throw new FileSystemError(String(e), "FileNotFound");
+      }
+    },
+  },
+  async openTextDocument(u: Uri) {
+    const text = readFileSync(u.fsPath, "utf8");
+    return { uri: u, getText: () => text };
+  },
   async findFiles(p: RelativePattern) {
     const base = "uri" in p.base ? p.base.uri : p.base;
     return filesUnder(base.fsPath).map((f) => Uri.file(f));
@@ -164,13 +216,24 @@ export const window = {
   },
   async showWarningMessage(text: string) {
     fake.warnings.push(text);
-    return fake.warningAnswers.shift();
+    const answer = fake.warningAnswers.shift();
+    // A function: what the user does in the editor while the message is open.
+    return typeof answer === "function" ? answer() : answer;
   },
   async showErrorMessage(text: string) {
     fake.errors.push(text);
     return undefined;
   },
-  async showQuickPick(_items: unknown, options?: { title?: string }) {
+  get activeTextEditor() {
+    return fake.editor;
+  },
+  async showTextDocument(document: { uri: Uri; getText(): string }) {
+    const at = { line: 0, character: 0 };
+    fake.editor = Object.assign({ document, selection: new Selection(at, at) }, { revealRange() {} });
+    return fake.editor;
+  },
+  async showQuickPick(items: unknown, options?: { title?: string }) {
+    fake.quickPickItems.push(items as unknown[]);
     fake.quickPickTitles.push(options?.title ?? "");
     return fake.quickPicks.shift();
   },

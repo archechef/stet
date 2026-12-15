@@ -17,10 +17,10 @@ import { filterOverrides, gitRaw, Repo, STET_IDENTITY, untrustedWorktreeConfig }
 import { usesJj } from "./jj.js";
 import type { Agent } from "./model.js";
 import { pathExists } from "./paths.js";
-import { inspect, replaceFile, writeInside } from "./safefs.js";
+import { inspect, readInside, replaceFile, writeInside } from "./safefs.js";
 import { isBinary, isSafeRepoPath } from "./text.js";
 import { isWorkspaceFile, WORKSPACE_EXCLUDES } from "./workspace.js";
-import { verifyAgentWorktree } from "./worktree.js";
+import { verifyAgentWorktree, worktreeHead, worktreeIndex } from "./worktree.js";
 
 export class AgentFiles {
   private constructor(
@@ -36,7 +36,7 @@ export class AgentFiles {
     // Still verified, so a tampered workspace is reported clearly (not for the git calls below).
     const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
     await AgentFiles.restoreBranch(main, gitDir, agent);
-    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    const head = await worktreeHead(agent.worktree, gitDir);
     if (head !== `ref: refs/heads/${agent.branch}`) {
       if (!head.startsWith("ref:") && (await usesJj(main.cwd)))
         throw new StetError(
@@ -65,7 +65,7 @@ export class AgentFiles {
     const ref = `refs/heads/${agent.branch}`;
     if (await main.revParse(ref)) return;
     const recorded = [agent.syncing?.tip, agent.lastTip].filter((t): t is string => !!t);
-    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    const head = await worktreeHead(agent.worktree, gitDir);
     const at = head === `ref: ${ref}` ? recorded.find(Boolean) : recorded.find((t) => t === head);
     if (!at || !(await main.revParse(`${at}^{commit}`))) return;
     await main.run(["update-ref", "-m", "stet: restore the agent branch", ref, at, ""]);
@@ -154,7 +154,9 @@ export class AgentFiles {
   /** The agent's version of `f` with the change from `from` to `to` merged in; null on a conflict or a file that isn't text. */
   private async mergeFile(f: string, from: string, to: string): Promise<Buffer | null> {
     const [base, theirs] = [await this.main.readBlob(from, f), await this.main.readBlob(to, f)];
-    const ours = await readFile(join(this.agent.worktree, f)).catch(() => null);
+    // Never through a link, nor from a named pipe: the merge would have put what it leads to in the
+    // workspace (security audit 0d80bf7). Null: the move is declined.
+    const ours = await readInside(this.agent.worktree, f);
     if (!base || !theirs || !ours || [base, theirs, ours].some((b) => isBinary(b))) return null;
     const dir = await mkdtemp(join(tmpdir(), "stet-merge-"));
     try {
@@ -170,7 +172,7 @@ export class AgentFiles {
   /** The workspace's files, when it is detached at `from` with its branch at `to` and nothing only staged there; else null. */
   private static async detachedAt(main: Repo, commonDir: string, agent: Agent, from: string, to: string): Promise<AgentFiles | null> {
     const gitDir = await verifyAgentWorktree(agent.worktree, commonDir);
-    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    const head = await worktreeHead(agent.worktree, gitDir);
     if (head !== from || (await main.revParse(`refs/heads/${agent.branch}`)) !== to) return null;
     const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
     const files = new AgentFiles(main, commonDir, agent, gitDir, config);
@@ -232,7 +234,7 @@ export class AgentFiles {
    * archiving deleted it (bug hunt v0.22.1, P1). Read from a copy of the workspace's own index.
    */
   async stagedOnly(rev?: string): Promise<string[]> {
-    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    const own = await worktreeIndex(this.agent.worktree, this.gitDir);
     if (!own) return [];
     const base = rev ?? (await this.tip());
     return this.withIndex(async (git, env, index) => {
@@ -263,7 +265,7 @@ export class AgentFiles {
     const tip = await this.tip();
     const tree = await this.withIndex(async (git, env) => (await this.stage(git, env, tip)).tree);
     const staged = await this.stagedOnly(tip);
-    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    const own = await worktreeIndex(this.agent.worktree, this.gitDir);
     const entries =
       staged.length && own
         ? await this.withIndex(async (git, env, index) => {
@@ -368,7 +370,7 @@ export class AgentFiles {
    * anything the agent staged, and becomes `to`'s.
    */
   private async republishStaleIndex(before: string, to: string): Promise<void> {
-    const own = await readFile(join(this.gitDir, "index")).catch(() => null);
+    const own = await worktreeIndex(this.agent.worktree, this.gitDir);
     if (!own) return;
     await this.withIndex(async (git, env, index) => {
       await writeFile(index, own);

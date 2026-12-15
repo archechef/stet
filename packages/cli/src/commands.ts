@@ -15,6 +15,7 @@ import {
   checkToolUse,
   describeItem,
   describeNote,
+  describeRefusal,
   doctor,
   documentProfile,
   findInbox,
@@ -28,6 +29,7 @@ import {
   type ItemStatus,
   isAgentKind,
   isGroupKind,
+  isInside,
   isLive,
   isNoteId,
   itemEffect,
@@ -54,11 +56,12 @@ import {
   Stet,
   StetError,
   StetMcpServer,
+  SyncRefused,
   serveStdio,
   usageError,
   verifyAgentWorktree,
 } from "@stet/core";
-import { agentHandoff } from "./handoff.js";
+import { agentHandoff, stetCommand } from "./handoff.js";
 import type { OptionName, Opts } from "./options.js";
 import {
   bold,
@@ -127,8 +130,20 @@ async function readJsonArg<T>(arg: string | undefined): Promise<T | undefined> {
 /** The agent a command is for: `--agent`, checked (a typo listed "No items"), or the workspace's. */
 async function agentId(stet: Stet, opt: Opts, cwd: string): Promise<string> {
   if (opt.agent) return (await agentOption(stet, opt))!;
+  // In the project folder it said to create a workspace, though there were some (follow-up testing cdb7007).
+  if (!(await workspaceOf(stet, cwd)) && isInside(cwd, stet.mainPath)) {
+    const active = (await stet.listAgents()).filter((a) => a.state === "active").map((a) => a.id);
+    if (active.length)
+      throw new StetError(
+        "This command is an agent's, and this is your project folder. To see what agents propose: `stet review`. " +
+          `For an agent's view, add \`--agent <name>\` (${active.length === 1 ? "there is" : "there are"}: ${active.join(", ")}), or run it in the agent's folder.`,
+      );
+  }
   return (await stet.agentForCwd(cwd)).id;
 }
+
+/** The agent whose workspace `cwd` is in, if any (archived ones too). Only looks at the paths. */
+const workspaceOf = async (stet: Stet, cwd: string) => (await stet.listAgents()).find((a) => isInside(cwd, a.worktree));
 
 const STATUSES: readonly ItemStatus[] = ITEM_STATUSES;
 
@@ -285,6 +300,19 @@ export const SECTIONS: Record<Command["section"], string> = {
   internal: "Internal (called by agents' tools):",
 };
 
+/** `sync` for an agent that works with the CLI: notes that arrive with a refusal name its commands, not the MCP tools. */
+const inCliWords = async <T>(agent: string, sync: Promise<T>): Promise<T> => {
+  try {
+    return await sync;
+  } catch (e) {
+    if (e instanceof SyncRefused) throw new StetError(describeRefusal(e.refused, e.notes, noteReply, `\`stet notes --agent ${agent}\``), { code: e.code });
+    throw e;
+  }
+};
+
+/** What to do once a file a preview couldn't find is installed: the failure is kept until then. */
+const afterInstalling = (what: string) => `\n  ${yellow(`Once it is installed: \`stet preview ${what} --retry\``)}`;
+
 export const COMMANDS: Command[] = [
   {
     name: "profile",
@@ -439,9 +467,9 @@ export const COMMANDS: Command[] = [
           () =>
             `Created agent ${bold(a.id)} on branch ${a.branch}.\n` +
             `Workspace: ${bold(a.worktree)}\n\n` +
-            agentHandoff(kind, a.worktree) +
+            agentHandoff(kind, a.worktree, stetCommand(self)) +
             "\n" +
-            `Review with \`stet review\`.`,
+            `Review with \`${stetCommand(self)} review\`.`,
           a,
         );
       }
@@ -581,14 +609,16 @@ export const COMMANDS: Command[] = [
     usage: ["stet review [--agent <a>] [--status <s>] [--all]", "                                      list items (default: pending)"],
     options: ["agent", "status", "all"],
     project: true,
-    async run({ opt, stet, out, print }) {
+    async run({ opt, cwd, stet, out, print }) {
       const status: ItemStatus[] | undefined = opt.all ? undefined : opt.status ? statusOption(opt.status) : ["pending", "needs_revision"];
       const agent = await agentOption(stet, opt);
       const items = await stet.listItems({ ...(agent ? { agent } : {}), ...(status ? { status } : {}) });
       const groups = await stet.listGroups();
       const changesets = await stet.listChangesets();
       if (opt.json) return out(() => {}, { items, groups: groups.filter((g) => g.items.some((i) => items.some((x) => x.id === i))) });
-      const share = await stet.shareStatus().catch(() => null);
+      // An agent may look, but the reviewer's commands are refused in its workspace: not suggested there.
+      const inside = await workspaceOf(stet, cwd);
+      const share = inside ? null : await stet.shareStatus().catch(() => null);
       // Only when there are agents to share with (it showed before any agent existed).
       const agents = (await stet.listAgents()).filter((a) => a.state === "active");
       const shareHint =
@@ -597,7 +627,7 @@ export const COMMANDS: Command[] = [
       if (missing.length) shareHint.push(yellow(missingText(missing)));
       // Accepted but not committed: easy to forget without a word here.
       const uncommitted = await stet.uncommittedAccepted();
-      if (uncommitted.length)
+      if (uncommitted.length && !inside)
         shareHint.push(
           `${plural(uncommitted.length, "accepted change")} not committed yet (${uncommitted.map((i) => i.id).join(", ")}): \`stet commit\` finishes the review.`,
         );
@@ -652,7 +682,15 @@ export const COMMANDS: Command[] = [
             `! Not found in your file any more (you edited there): ${lost.map((i) => i.id).join(", ")}. Reject ${lost.length > 1 ? "them" : "it"}, or ask the agent for a revision against your current text (\`stet revise <id> -m …\`).`,
           ),
         );
-      lines.push(dim("Next: stet show <id> · stet accept <id> · stet reject <id> -m <why>"));
+      lines.push(
+        dim(
+          inside
+            ? `Look at one: stet show <id>. This is ${inside.id}'s workspace: the reviewer decides, in ${stet.mainPath}.`
+            : items.some((i) => isLive(i.status))
+              ? "Next: stet show <id> · stet accept <id> · stet reject <id> -m <why>"
+              : "None of these waits for a decision. Next: stet show <id> · stet undo <id>",
+        ),
+      );
       return print(forTerminal([...lines, ...shareHint].join("\n")));
     },
   },
@@ -930,12 +968,20 @@ export const COMMANDS: Command[] = [
         }
         return out(() => {
           if (d.status !== "ready")
-            return d.status === "failed" ? `${red(d.message)}\n${d.log}` : `${yellow(d.message)}${"fix" in d && d.fix ? `\n  ${d.fix}` : ""}`;
+            return d.status === "failed"
+              ? `${red(d.message)}${d.missing ? afterInstalling("all") : ""}\n${d.log}`
+              : `${yellow(d.message)}${"fix" in d && d.fix ? `\n  ${d.fix}` : ""}`;
           const at = (s: { page: number } | null) => (s ? `page ${s.page}` : dim("not on a page"));
+          const elsewhere = d.changes.find((c) => c.document);
           return [
             `${bold(d.root)}: ${d.pages.after} pages with the changes, ${d.pages.before} without`,
             ...(d.warning ? [yellow(d.warning.message)] : []),
-            ...d.changes.map((c) => `  ${c.id.padEnd(8)} ${at(c.after)}  ${dim(`(before: ${c.before ? `page ${c.before.page}` : "—"})`)}  ${dim(c.file)}`),
+            ...d.changes.map((c) =>
+              c.document
+                ? `  ${c.id.padEnd(8)} ${dim(`in another document: ${c.document}`)}`
+                : `  ${c.id.padEnd(8)} ${at(c.after)}  ${dim(`(before: ${c.before ? `page ${c.before.page}` : "—"})`)}  ${dim(c.file)}`,
+            ),
+            ...(elsewhere ? [dim(`A change of another document: stet preview ${elsewhere.id}`)] : []),
             ...(d.left?.length ? [dim("Not in it:"), ...d.left.map((l) => dim(`  ${l.id.padEnd(8)} ${l.reason}`))] : []),
             dim("A page: stet preview all --page <n> [--before]"),
           ].join("\n");
@@ -959,7 +1005,7 @@ export const COMMANDS: Command[] = [
               `  after:  ${r.after.file}`,
             ].join("\n");
           case "failed":
-            return `${red(r.message)}${r.missing?.action ? `\n  ${yellow(`Add ${r.missing.action.label} with \`stet preview setup --${r.missing.action.id}\` (downloads ${r.missing.action.download}).`)}` : ""}\n${r.log}`;
+            return `${red(r.message)}${r.missing?.action ? `\n  ${yellow(`Add ${r.missing.action.label} with \`stet preview setup --${r.missing.action.id}\` (downloads ${r.missing.action.download}).`)}` : r.missing ? afterInstalling(what) : ""}\n${r.log}`;
           case "unavailable":
             return `${yellow(r.message)}${r.fix ? `\n  ${r.fix}` : ""}`;
           default:
@@ -1144,6 +1190,7 @@ export const COMMANDS: Command[] = [
             s.unreadFeedback ? yellow(`${s.unreadFeedback} unread feedback event(s): run \`stet feedback\``) : "No unread feedback.",
             s.syncNeeded ? yellow("The document changed: run `stet sync` before starting new work.") : "Up to date with the document.",
             ...(s.notesWaiting ? [yellow(`${s.notesWaiting} note(s) from the reviewer waiting: run \`stet sync\` to receive them.`)] : []),
+            ...(s.notesOpen.length ? [`Open notes from the reviewer: ${s.notesOpen.join(", ")} (\`stet notes --agent ${s.agent.id}\` lists them).`] : []),
             ...(s.missingAccepted.length
               ? [yellow(`Accepted but not in your copy yet: ${s.missingAccepted.join(", ")} (the reviewer is told). Don't propose them again.`)]
               : []),
@@ -1162,13 +1209,18 @@ export const COMMANDS: Command[] = [
       const id = await agentId(stet, opt, cwd);
       const groups = await readJsonArg<GroupHint[]>(opt.groups);
       const notes = await readJsonArg<NoteHint[]>(opt.notes);
-      const r = await stet.submit(id, {
-        title: need(opt.title, "-t <title>"),
-        ...(opt.message ? { rationale: opt.message } : {}),
-        ...(groups ? { groups } : {}),
-        ...(notes ? { notes } : {}),
-      });
+      const r = await inCliWords(
+        id,
+        stet.submit(id, {
+          title: need(opt.title, "-t <title>"),
+          ...(opt.message ? { rationale: opt.message } : {}),
+          ...(groups ? { groups } : {}),
+          ...(notes ? { notes } : {}),
+        }),
+      );
       const cfg = opt.json ? undefined : await stet.config();
+      // Stet's tools are set up for Claude and Codex; any other agent has these commands only.
+      const hasTools = (await stet.listAgents()).find((a) => a.id === id)?.kind !== "other";
       return out(() => {
         const lines: string[] = [];
         if (r.changeset) lines.push(`Submitted ${bold(r.changeset.id)} "${r.changeset.title}" with ${r.items.length} item(s):`);
@@ -1179,7 +1231,9 @@ export const COMMANDS: Command[] = [
         }
         if (r.ungrouped.length && r.items.length > 1)
           lines.push(
-            dim(`  ungrouped: ${r.ungrouped.join(", ")} (if some belong together: the stet_group tool groups them now, \`submit --groups\` next time)`),
+            dim(
+              `  ungrouped: ${r.ungrouped.join(", ")} (if some belong together: ${hasTools ? "the stet_group tool groups them now, " : ""}\`stet submit --groups <file.json>\` next time)`,
+            ),
           );
         if (r.superseded.length) lines.push(`  superseded: ${r.superseded.join(", ")}`);
         if (r.withdrawn.length) lines.push(`  withdrawn (change removed): ${r.withdrawn.join(", ")}`);
@@ -1201,7 +1255,8 @@ export const COMMANDS: Command[] = [
     options: ["agent"],
     project: true,
     async run({ opt, cwd, stet, out }) {
-      const r = await stet.sync(await agentId(stet, opt, cwd));
+      const id = await agentId(stet, opt, cwd);
+      const r = await inCliWords(id, stet.sync(id));
       return out(
         () =>
           [

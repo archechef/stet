@@ -167,6 +167,8 @@ export class PreviewPanel implements vscode.Disposable {
         if (m?.type === "reveal" && this.doc && typeof m.id === "string") this.reveal(this.doc.project, m.id);
         // From one view to the other: the whole document at this change, or this change alone.
         if (m?.type === "document" && this.current) this.showDocument(this.current.project, this.current.item.id);
+        // The change gone to is in another document: that one, at the change.
+        else if (m?.type === "document" && this.doc && typeof m.id === "string") this.showDocument(this.doc.project, m.id);
         if (m?.type === "single" && this.doc && typeof m.id === "string") {
           const item = this.doc.project.snapshot.items.find((i) => i.id === m.id);
           if (item) this.show({ project: this.doc.project, item });

@@ -198,3 +198,39 @@ export async function readInside(root: string, rel: string): Promise<Buffer | nu
     return null;
   }
 }
+
+/**
+ * Read `name` in `dir`, at most `max` bytes: null when it is missing. Unlike `readInside`, anything
+ * else (a link, a folder, a named pipe, a file that is too large or can't be opened) throws, for
+ * callers that must not take an unreadable file for a missing one. `dir` itself is the caller's to check.
+ */
+export async function readPlainFile(dir: string, name: string, max: number): Promise<Buffer | null> {
+  const path = join(dir, name);
+  const st = await lstatOrNull(path);
+  if (!st) return null;
+  if (!st.isFile()) throw new UnsafePathError(`${name} is not a plain file`);
+  let fh: Awaited<ReturnType<typeof open>>;
+  try {
+    fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (e: any) {
+    if (e.code === "ENOENT") return null; // removed since the check
+    throw new UnsafePathError(`${name} can't be read (${e.code ?? e.message})`);
+  }
+  try {
+    // Checked again on what was opened: it may have been swapped since.
+    const now = await fh.stat();
+    if (!now.isFile()) throw new UnsafePathError(`${name} is not a plain file`);
+    if (now.size > max) throw new UnsafePathError(`${name} is too large (${now.size} bytes)`);
+    // Up to the size it had: a file that grows meanwhile can't make the read go on.
+    const buf = Buffer.alloc(now.size);
+    let at = 0;
+    while (at < buf.length) {
+      const { bytesRead } = await fh.read(buf, at, buf.length - at, at);
+      if (!bytesRead) break;
+      at += bytesRead;
+    }
+    return buf.subarray(0, at);
+  } finally {
+    await fh.close();
+  }
+}

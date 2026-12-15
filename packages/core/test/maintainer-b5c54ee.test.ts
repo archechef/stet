@@ -272,7 +272,7 @@ describe("the command line says what happened (round 2, 7, 8, 11 and 12)", () =>
 
   it("points an agent to the grouping it can do itself", async () => {
     const { stet: s } = await setup({ "main.tex": PAPER });
-    const { worktree: wt } = await s.newAgent("a");
+    const { worktree: wt } = await s.newAgent("a", { kind: "codex" });
     write(wt, "one.tex", "One.\n");
     write(wt, "two.tex", "Two.\n");
     const r = stet(wt, "submit", "-t", "two files");

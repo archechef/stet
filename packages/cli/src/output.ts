@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  asDecided,
   changeSummary,
   describeFeedback,
   firstLines,
@@ -84,7 +85,8 @@ export function itemSummary(it: Item, line?: number, effect = itemEffect(it)): s
   return itemLine(it, line) + (effect ? yellow(` ⚠ takes effect: ${effect}`) : "");
 }
 
-export function itemLine(it: Item, line?: number): string {
+export function itemLine(item: Item, line?: number): string {
+  const it = asDecided(item); // accepted with your wording: that, not the agent's
   const where = `${it.file}${line ? `:${line}` : ""}`;
   if (it.kind !== "modify") {
     const text = it.kind === "delete-file" ? it.oldText : it.newText;

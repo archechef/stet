@@ -8,7 +8,7 @@ import { autoGroups, type GroupDraft, type GroupHint, type HintUnit, type NoteHi
 import { archivedMessage } from "../instructions.js";
 import { type Agent, type Changeset, compareItemIds, type Group, type Item, isLive, itemId } from "../model.js";
 import { detectMoves, detectRewritten, separateMoved } from "../moves.js";
-import { describeNote } from "../notes.js";
+import { SyncRefused } from "../notes.js";
 import { absorbLinked, type PartDraft } from "../parts.js";
 import type { Stet, SubmitResult, SyncResult } from "../service.js";
 import { type Edit, splitText } from "../split.js";
@@ -670,8 +670,7 @@ export class Submission {
           : null;
       if (refused) {
         // Notes don't wait for a clean workspace: they arrive with the refusal (§7.8).
-        const notes = await this.stet.noteOps.deliverNotes(agent);
-        throw new StetError([refused, ...notes.map((d) => describeNote(d))].join("\n"));
+        throw new SyncRefused(refused, await this.stet.noteOps.deliverNotes(agent));
       }
       const base = await this.stet.baseOps.ensureBase();
       const all = (await this.stet.store.items()).filter((i) => i.agent === agentId && isLive(i.status));
@@ -704,14 +703,11 @@ export class Submission {
       // checkout would replace (bug hunt v0.22.2).
       const blocked = await files.checkoutBlockers(commit);
       if (blocked.length) {
-        const notes = await this.stet.noteOps.deliverNotes(agent);
-        throw new StetError(
-          [
-            `Nothing was synced: the agent workspace has ${blocked.join(", ")} where the current text has ${blocked.length > 1 ? "files or folders" : "a file or folder"} of its own, ` +
-              `and git doesn't track ${blocked.length > 1 ? "them" : "it"} there (ignored, say), so syncing would replace ${blocked.length > 1 ? "them" : "it"}. ` +
-              `Move ${blocked.length > 1 ? "them" : "it"} out of the way, then sync again.`,
-            ...notes.map((d) => describeNote(d)),
-          ].join("\n"),
+        throw new SyncRefused(
+          `Nothing was synced: the agent workspace has ${blocked.join(", ")} where the current text has ${blocked.length > 1 ? "files or folders" : "a file or folder"} of its own, ` +
+            `and git doesn't track ${blocked.length > 1 ? "them" : "it"} there (ignored, say), so syncing would replace ${blocked.length > 1 ? "them" : "it"}. ` +
+            `Move ${blocked.length > 1 ? "them" : "it"} out of the way, then sync again.`,
+          await this.stet.noteOps.deliverNotes(agent),
         );
       }
       const stale: Item[] = [];

@@ -78,7 +78,9 @@ const ITEM = shape(
     resolution: orNull(shape({ appliedText: str, edited: bool, committed: orNull(str) }, { headBlob: orNull(str) })),
     supersedes: orNull(str),
     conflictsWith: ids,
-    history: list(shape({ at: str, status: oneOf(ITEM_STATUSES), by: oneOf(["user", "agent", "stet"]) }, { note: str, decision: str, staleBy: str })),
+    history: list(
+      shape({ at: str, status: oneOf(ITEM_STATUSES), by: oneOf(["user", "agent", "stet"]) }, { note: str, decision: str, staleBy: str, draft: str }),
+    ),
     thread,
   },
   { oldFile: str, oldBlob: orNull(str), newBlob: orNull(str), shownText: shape({ old: orNull(str), new: orNull(str) }), draft: str },

@@ -1,20 +1,25 @@
 /** What an agent can't make Stet do through its workspace's git: redirected links, hooks, fsmonitor, filter drivers, signing. */
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
   cpSync,
   existsSync,
   ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AgentFiles } from "../src/agentfiles.js";
 import { doctor } from "../src/doctor.js";
 import { StetMcpServer } from "../src/mcp.js";
 import { writeWorkspaceFiles } from "../src/workspace.js";
@@ -264,4 +269,86 @@ describe("the MCP server and a redirected git link", () => {
       expect(existsSync(marker)).toBe(false);
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("git metadata and files the agent can replace (security audit 0d80bf7)", () => {
+  const quick = <T>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("hung")), 5000))]);
+  /** Put `what` in the place of the file `path`. */
+  const swap = (path: string, what: "a named pipe" | "a link" | "a folder" | "a file too large") => {
+    const was = readFileSync(path);
+    rmSync(path);
+    if (what === "a named pipe") execFileSync("mkfifo", [path]);
+    else if (what === "a folder") mkdirSync(path);
+    else if (what === "a link") {
+      // To a copy of the very file: refused for being a link, not for what it says.
+      const copy = join(outsideDir(), "copy");
+      writeFileSync(copy, was);
+      symlinkSync(copy, path);
+    } else {
+      writeFileSync(path, "");
+      truncateSync(path, 2 * 1024 * 1024 * 1024);
+    }
+  };
+
+  for (const file of [".git", "commondir", "HEAD", "index"])
+    for (const what of ["a named pipe", "a link", "a folder", "a file too large"] as const)
+      it(`refuses at once where ${file} is ${what}, and changes nothing`, async () => {
+        const { stet } = await setup({ "main.tex": PAPER });
+        const agent = await stet.newAgent("a");
+        edit(agent.worktree, "main.tex", "effective in practice", "effective in real use");
+        const tip = git(stet.mainPath, "rev-parse", `refs/heads/${agent.branch}`);
+        const gitDir = await verifyAgentWorktree(agent.worktree, stet.commonDir);
+        const path = file === ".git" ? join(agent.worktree, ".git") : join(gitDir, file);
+        swap(path, what);
+        const why = new RegExp(`${file.replace(".", "\\.")} is (not a plain file|too large)`);
+        await expect(quick(stet.submit("a", { title: "t" }))).rejects.toThrow(why);
+        await expect(quick(stet.sync("a"))).rejects.toThrow(why);
+        await expect(quick(stet.unsubmittedFiles(agent))).rejects.toThrow(why);
+        expect(git(stet.mainPath, "rev-parse", `refs/heads/${agent.branch}`)).toBe(tip);
+        expect(lstatSync(path).isFile()).toBe(what === "a file too large"); // not replaced
+        expect(await stet.listItems()).toEqual([]);
+      });
+
+  it("takes a missing index for none", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const agent = await stet.newAgent("a");
+    edit(agent.worktree, "main.tex", "effective in practice", "effective in real use");
+    rmSync(join(await verifyAgentWorktree(agent.worktree, stet.commonDir), "index"));
+    expect((await stet.submit("a", { title: "t" })).items).toHaveLength(1);
+  });
+
+  /** A workspace detached at its old commit, its branch moved to a rewrite of main.tex, as jj leaves it. */
+  async function rewritten() {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const agent = await stet.newAgent("a");
+    const wt = agent.worktree;
+    const from = git(wt, "rev-parse", "HEAD");
+    edit(wt, "main.tex", "the problem", "the question");
+    git(wt, "commit", "-qam", "rewritten");
+    const to = git(wt, "rev-parse", "HEAD");
+    git(wt, "checkout", "-q", "--detach", from);
+    return { stet, agent, wt, from, to, gitDir: await verifyAgentWorktree(wt, stet.commonDir) };
+  }
+
+  it("merges the agent's uncommitted edit into a rewritten file", async () => {
+    const { stet, agent, wt, from, to } = await rewritten();
+    edit(wt, "main.tex", "effective in practice", "effective in real use");
+    expect(await AgentFiles.moveDetached(stet.repo, stet.commonDir, agent, from, to)).toBe(true);
+    expect(readFileSync(join(wt, "main.tex"), "utf8")).toContain("the question");
+    expect(readFileSync(join(wt, "main.tex"), "utf8")).toContain("effective in real use");
+  });
+
+  for (const what of ["a link", "a named pipe"] as const)
+    it(`doesn't merge ${what} in place of a rewritten file: the workspace and its index stay as they are`, async () => {
+      const { stet, agent, wt, from, to, gitDir } = await rewritten();
+      // Text of the reviewer's outside the workspace that would merge cleanly.
+      edit(wt, "main.tex", "effective in practice", "effective in secret");
+      swap(join(wt, "main.tex"), what);
+      const index = readFileSync(join(gitDir, "index"));
+      expect(await quick(AgentFiles.canMoveDetached(stet.repo, stet.commonDir, agent, from, to))).toBe(false);
+      expect(await quick(AgentFiles.moveDetached(stet.repo, stet.commonDir, agent, from, to))).toBe(false);
+      expect(lstatSync(join(wt, "main.tex")).isFile()).toBe(false);
+      expect(readFileSync(join(gitDir, "index"))).toEqual(index);
+      expect(readFileSync(join(gitDir, "HEAD"), "utf8").trim()).toBe(from);
+    });
 });

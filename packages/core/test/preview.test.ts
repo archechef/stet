@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultConfig, validateConfig } from "../src/config.js";
 import { LATEX } from "../src/lang/index.js";
@@ -31,7 +31,7 @@ import {
 import { containerArgs, DEFAULT_PREVIEW, detectPreviewEnv, runProgram } from "../src/preview/env.js";
 import { changeMarks, findWords, findWordsIn, markRuns, normWord, parseWords, sameFormulaOrder, syncPoints, wordDiff } from "../src/preview/words.js";
 import { sha256 } from "../src/text.js";
-import { edit, git, PAPER, setup, write } from "./helpers.js";
+import { edit, git, PAPER, read, setup, write } from "./helpers.js";
 
 /** The preview settings with LaTeX's own (`tex`, `texImage`, …), as a project has them. */
 const PV = defaultConfig("main").preview;
@@ -1097,6 +1097,47 @@ describe("preview: the wording it shows (release readiness 0d3e305)", () => {
     expect(wording(asked[0]!)).toBe(item!.newText);
     expect(wording(asked.at(-1)!)).toBe("effective in daily use");
     expect(asked.at(-1)!.key).not.toBe(asked[0]!.key);
+  });
+});
+
+describe("changes of another document in the whole document's preview (follow-up testing cdb7007)", () => {
+  it("names the document of a change that is on none of the pages, built and from the cache", async () => {
+    const article = (t: string) => `\\documentclass{article}\n\\begin{document}\n${t}\n\\end{document}\n`;
+    const { stet, repo } = await setup({
+      "main.tex": article("Main text.\n\\input{both}"),
+      "supplement.tex": article("\\input{ch}\n\\input{both}"),
+      "ch.tex": "Chapter.\n",
+      "both.tex": "Both.\n",
+      "orphan.tex": "Alone.\n",
+    });
+    const ready = { status: "ready" as const, isolation: "container" as const, message: "" };
+    const b = new PreviewBuilder(stet.repo, join(stet.store.root, "previews"), PV, ready, LATEX);
+    const files = ["main.tex", "supplement.tex", "ch.tex", "both.tex", "orphan.tex"];
+    const changes = files.map((file) => ({ file, baseText: read(repo, file), eol: "lf" as const, range: { start: 0, end: 0 }, newText: "% x\n" }));
+    const req = { base: git(repo, "rev-parse", "HEAD"), key: "all-1", changes, ids: files, target: 0 };
+    vi.spyOn(b as any, "buildBase").mockResolvedValue({ root: "main.tex" });
+    const built = vi.spyOn(b as any, "buildDocument").mockImplementation(async (_r, _b, _d, itemDir) => ({
+      status: "ready",
+      base: req.base,
+      key: basename(itemDir as string),
+      root: "main.tex",
+      typesetter: "LaTeX",
+      pages: { after: 1, before: 1 },
+      changes: files.map((file) => ({ id: file, file, after: file === "main.tex" ? { page: 1, marks: [] } : null, before: null })),
+      sync: [],
+    }));
+    for (const _ of ["built", "cached"]) {
+      const r = await b.documentPreview(req);
+      if (r.status !== "ready") throw new Error(r.message);
+      expect(Object.fromEntries(r.changes.map((c) => [c.id, c.document]))).toEqual({
+        "main.tex": undefined,
+        "supplement.tex": "supplement.tex",
+        "ch.tex": "supplement.tex",
+        "both.tex": undefined, // in this one too
+        "orphan.tex": undefined, // in none
+      });
+    }
+    expect(built).toHaveBeenCalledTimes(1);
   });
 });
 

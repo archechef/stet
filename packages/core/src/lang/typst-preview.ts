@@ -699,5 +699,14 @@ export const TYPST_TYPESETTER: Typesetter = {
   missingFiles,
   excerpt,
   plainWords,
-  installHint: () => "your Typst package cache (compiling the document once with Typst or Tinymist downloads it)",
+  installHint: (_env, _extras, files) => {
+    // Only `@preview` packages are downloaded. Any other namespace is the user's own folder:
+    // compiling the document again doesn't bring a missing `@local` one (follow-up testing cdb7007).
+    const own = files.filter((f) => !f.startsWith("@preview/"));
+    const cache = "your Typst package cache (compiling the document once with Typst or Tinymist downloads it)";
+    if (!own.length) return cache;
+    const at = (f: string) => /^@([^/]+)\/([^:]+):(.+)$/.exec(f)?.slice(1) ?? [f];
+    const where = `your local Typst packages (Typst doesn't download ${own.length === 1 ? "it" : "them"}: put ${own.length === 1 ? "it" : "each"} in ${join(typstPackageDirs().local, ...at(own[0]!))})`;
+    return own.length === files.length ? where : `${where}, or in ${cache.replace("downloads it", "downloads @preview packages")}`;
+  },
 };

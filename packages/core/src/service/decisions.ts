@@ -52,8 +52,8 @@ export class Decisions {
   private async requireMainBranch(cfg: StetConfig, then: string): Promise<void> {
     if (await this.stet.onMainBranch(cfg)) return;
     const where = await this.stet.whereProjectIs(cfg);
-    const back = (await this.stet.jj()) ? `(\`jj new ${cfg.mainBranch}\`, or \`jj edit\` a change on top of it)` : "";
-    throw new StetError(`Your project folder is ${where}, not on '${cfg.mainBranch}'. Switch back ${then}${back ? ` ${back}` : ""}.`);
+    const back = (await this.stet.jj()) ? `(\`jj new ${cfg.mainBranch}\`, or \`jj edit\` a change on top of it)` : `(\`git switch ${cfg.mainBranch}\`)`;
+    throw new StetError(`Your project folder is ${where}, not on '${cfg.mainBranch}'. Switch back ${then} ${back}.`);
   }
 
   /** Accepted items whose changes are in the working copy but not yet committed. */
@@ -676,7 +676,7 @@ export class Decisions {
       const toReject = opts.mode === "all" ? [...items, ...rest] : items;
       const decision = randomUUID();
       for (const it of toReject) {
-        this.stet.setStatus(it, "rejected", "user", opts.reason, { decision });
+        this.stet.setStatus(it, "rejected", "user", opts.reason, { decision, draft: it.draft });
         delete it.draft;
         if (opts.reason) it.thread.push({ at: now(), author: "user", text: `Rejected: ${opts.reason}` });
         await this.stet.store.putItem(it);
@@ -939,6 +939,10 @@ export class Decisions {
   }
 
   async reopen(it: Item, note: string, was: ItemStatus): Promise<void> {
+    // The wording the reviewer had saved when they accepted or rejected it: it was lost, and
+    // accepting again took the agent's text (follow-up testing cdb7007).
+    const draft = it.history.findLast((h) => h.status === was)?.draft;
+    if (draft !== undefined && it.draft === undefined) it.draft = draft;
     this.stet.setStatus(it, "pending", "user", note);
     it.resolution = null;
     delete it.acceptFailed;

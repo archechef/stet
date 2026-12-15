@@ -13,8 +13,9 @@ export class Drafts {
    * `text` (the reviewer's current text of `file`, LF) with every pending change to it applied, in
    * the reviewer's wording where they have one, and where each change is in the result. `only`:
    * just these changes (the review of one change, with what accepting it takes along).
+   * `skipped`: those not in it, as they overlap another, or (`unplaced`) aren't found in `text`.
    */
-  async reviewOf(file: string, text: string, only?: string[]): Promise<ReviewDocument & { items: Item[] }> {
+  async reviewOf(file: string, text: string, only?: string[]): Promise<ReviewDocument & { items: Item[]; unplaced: string[] }> {
     const items = (await this.stet.store.items()).filter((i) => i.file === file && i.kind === "modify" && isLive(i.status) && (!only || only.includes(i.id)));
     const changes: ReviewChange[] = [];
     const unplaced: string[] = [];
@@ -24,7 +25,7 @@ export class Drafts {
       else unplaced.push(it.id);
     }
     const doc = reviewDocument(text, changes);
-    return { ...doc, skipped: [...doc.skipped, ...unplaced], items };
+    return { ...doc, skipped: [...doc.skipped, ...unplaced], items, unplaced };
   }
 
   /**

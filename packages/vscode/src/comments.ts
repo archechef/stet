@@ -151,7 +151,13 @@ export class Threads implements vscode.Disposable {
         seen.add(key);
         const range = await this.noteRange(p, note);
         const sig = `${note.thread.length}|${note.deliveredAt ?? ""}`;
-        const existing = this.notes.get(key);
+        let existing = this.notes.get(key);
+        // Attached to a passage of another file since (renamed, say): a thread can't move there.
+        if (existing && existing.note.file !== note.file) {
+          existing.thread.dispose();
+          this.notes.delete(key);
+          existing = undefined;
+        }
         if (existing) {
           existing.note = note;
           if (existing.sig !== sig) {

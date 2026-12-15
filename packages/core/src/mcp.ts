@@ -517,6 +517,7 @@ export class StetMcpServer {
               }.`,
               s.unreadFeedback ? `${s.unreadFeedback} unread feedback event(s): call stet_get_feedback.` : "No unread feedback.",
               ...(s.notesWaiting ? [`${s.notesWaiting} note(s) from the reviewer waiting for you: call stet_sync to receive them.`] : []),
+              ...(s.notesOpen.length ? [`Notes you have from the reviewer, still open: ${s.notesOpen.join(", ")}.`] : []),
               s.syncNeeded
                 ? "The document changed since your last sync: call stet_sync before starting new work."
                 : "Your workspace is up to date with the document.",

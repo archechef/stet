@@ -18,6 +18,7 @@ import {
   fileQuestion,
   finishQuestion,
   manyQuestion,
+  reviewCount,
   type ScopeQuestion,
   scopeQuestion,
 } from "../questions.js";
@@ -57,6 +58,16 @@ export class ReviewCommands {
    * From a file's row (the panel grouped by file), the changes of that row's agent, when another
    * agent has changes in the file too.
    */
+  /** The title of a file's review: how many of its changes it shows, and why not the rest. */
+  private async reviewTitle(p: Project, file: string, shown: Item[], agent?: string): Promise<string> {
+    const doc = await p.stet.reviewOf(
+      file,
+      await this.ext.navigation.currentText(p, file),
+      shown.map((i) => i.id),
+    );
+    return `${file}${inProject(p)}: yours ↔ ${reviewCount(shown.length, doc.skipped.length - doc.unplaced.length, doc.unplaced.length)}${agent !== undefined ? ` of ${agent}` : ""} (editable)`;
+  }
+
   async reviewFile(arg: unknown): Promise<void> {
     let p: Project | undefined;
     let file: string | null | undefined;
@@ -82,13 +93,18 @@ export class ReviewCommands {
     const all = p.snapshot.items.filter((i) => i.file === file && i.kind === "modify" && isLiveItem(i));
     const others = agent !== undefined && all.some((i) => i.agent !== agent);
     const shown = others ? all.filter((i) => i.agent === agent) : all;
+    if (!shown.length) {
+      // Added, deleted, renamed or binary: nothing to edit, but its diff (follow-up testing cdb7007).
+      const whole = p.snapshot.items.find((i) => i.file === file && isLiveItem(i) && (agent === undefined || i.agent === agent));
+      if (whole) return this.ext.navigation.showDiff({ path: p.mainPath, id: whole.id } satisfies Ref);
+    }
     if (!shown.length) return void vscode.window.showInformationMessage(`${file} has no pending changes${others ? ` of ${agent}'s` : ""}.`);
     const right = ReviewFiles.uriFor(p, file, others ? shown.map((i) => i.id) : undefined);
     await vscode.commands.executeCommand(
       "vscode.diff",
       this.ext.navigation.diffLeft(p, file),
       right,
-      `${file}${inProject(p)}: yours ↔ ${plural(shown.length, "proposed change")}${others ? ` of ${agent}` : ""} (editable)`,
+      await this.reviewTitle(p, file, shown, others ? agent : undefined),
       { preview: false, viewColumn: this.ext.navigation.columnFor(right) },
     );
   }

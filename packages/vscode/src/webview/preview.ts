@@ -3,7 +3,7 @@
  * to `dist/preview.js` for the browser and type-checked with the DOM's types
  * (`tsconfig.webview.json`). The page gives it its pages as JSON in `#stet-pages`.
  */
-import { barKey, changeKey, documentNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
+import { barKey, changeKey, documentNote, elsewhereNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
@@ -47,7 +47,10 @@ interface DocumentPages {
   pages: { after: number; before: number };
   /** The same places in both versions: [afterPage, afterY, beforePage, beforeY], y in points. */
   sync: [number, number, number, number][];
-  changes: { id: string; label: string; after: Spot | null; before: Spot | null }[];
+  /** The document shown. */
+  root: string;
+  /** `document`: the other document a change that isn't in this one belongs to. */
+  changes: { id: string; label: string; after: Spot | null; before: Spot | null; document?: string }[];
   start: string | null;
 }
 /** A page the extension rendered on request (`{ type: "page" }`). */
@@ -248,11 +251,24 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   const drawn: { box: HTMLElement; id: string }[] = [];
   const count = (s: Version) => doc.pages[s];
 
-  const setNote = (text: string) => {
-    if (!noteEl) return;
-    noteEl.textContent = text;
-    noteEl.hidden = !text;
+  /** The change of another document the view was last asked to go to. */
+  let elsewhere: string | null = null;
+  const switchLine = byId("switch");
+  const switchButton = byId("switch-document");
+  const setNote = (text: string, other?: { id: string; document?: string | undefined }) => {
+    elsewhere = other?.id ?? null;
+    if (noteEl) {
+      noteEl.textContent = text;
+      noteEl.hidden = !text;
+    }
+    if (switchLine) switchLine.hidden = !other?.document;
+    if (switchButton && other?.document) switchButton.textContent = `Show ${other.document}`;
+    size();
   };
+  if (switchButton)
+    switchButton.onclick = () => {
+      if (elsewhere) vscode.postMessage({ type: "document", id: elsewhere });
+    };
   const show = (s: Version, n: number, data: Picture) => {
     side = s;
     shown[s] = n;
@@ -286,7 +302,7 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
       else if (spot.approx) draw(spot.approx, "approx" + now, c.id);
       marked++;
     });
-    pageIn.value = String(n);
+    showPageNumber(n);
     pageNo.textContent = "of " + count(s);
     picture = data;
     prev.disabled = n <= 1;
@@ -298,7 +314,9 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     }
     const c = doc.changes[current];
     const here = c?.[s]?.page === n;
-    setNote(c && here ? documentNote(c.id, s, c[s], false) : "");
+    if (c?.document) setNote(elsewhereNote(c.id, doc.root, c.document), c);
+    // A change on no page keeps its note, whichever page is shown.
+    else setNote(c && (here || (!c.after && !c.before)) ? documentNote(c.id, s, c[s], false) : "");
     im.alt =
       `Page ${n} ${s === "after" ? "with" : "without"} the changes` + (marked ? `, ${marked} change${marked > 1 ? "s" : ""} marked` : ", no change marked");
     const m = centre;
@@ -317,7 +335,7 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   const goto = (s: Version, n: number) => {
     const known = cache[s + n];
     if (known) return show(s, n, known);
-    pageIn.value = String(n);
+    showPageNumber(n);
     pageNo.textContent = "of " + count(s) + " …";
     side = s;
     shown[s] = n;
@@ -333,7 +351,10 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     const spot = c[s];
     if (reveal) vscode.postMessage({ type: "reveal", id: c.id });
     if (!spot) {
-      setNote(documentNote(c.id, side, null, false));
+      if (c.document) setNote(elsewhereNote(c.id, doc.root, c.document), c);
+      else setNote(documentNote(c.id, side, null, false));
+      // Nothing shown yet (it opened at such a change): the first page, under the note.
+      if (!picture) goto(side, shown[side]);
       return;
     }
     centre = spot.marks[0] ?? spot.gaps?.[0] ?? spot.approx?.[0] ?? null;
@@ -344,7 +365,10 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
     const m = e.data;
     if (m?.type === "goto") {
       const k = doc.changes.findIndex((c) => c.id === m.id);
-      if (k >= 0 && k !== current) goChange(k, false);
+      // One the preview doesn't have (proposed against another version, a whole file): said, and
+      // the page stays. Back to the current one, its own note returns.
+      if (k < 0) setNote(elsewhereNote(m.id, doc.root), { id: m.id });
+      else if (k !== current || (elsewhere && elsewhere !== m.id)) goChange(k, false);
       return;
     }
     if (m?.type !== "page") return;
@@ -405,15 +429,20 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   next.onclick = () => turn(shown[side] + 1);
   // A page by its number: typed, then Enter (or leaving the box). A wrong entry stays, selected,
   // with what is wrong, until it is corrected or Escape puts the page back.
-  const pageErr = byId("pageerr");
-  const pageError = (msg: string) => {
+  function pageError(msg: string): void {
+    const pageErr = byId("pageerr");
     if (pageErr) {
       pageErr.textContent = msg;
       pageErr.hidden = !msg;
     }
     if (msg) pageIn.setAttribute("aria-invalid", "true");
     else pageIn.removeAttribute("aria-invalid");
-  };
+  }
+  /** The page now shown, in the box: in place of a wrong entry, whose error goes with it (it stayed beside a valid page; follow-up testing cdb7007). */
+  function showPageNumber(n: number): void {
+    pageIn.value = String(n);
+    pageError("");
+  }
   /** Go to the typed page; false if the entry is no page (it is then selected, with the error shown). */
   const goTyped = (): boolean => {
     const r = pageTyped(pageIn.value, count(side));
@@ -442,9 +471,9 @@ function documentViewer(doc: DocumentPages, frame: HTMLElement): void {
   });
   pageIn.addEventListener("focus", () => pageIn.select());
   // The page fills the panel below what is above it.
-  const size = () => {
+  function size(): void {
     frame.style.height = Math.max(240, window.innerHeight - frame.offsetTop - 10) + "px";
-  };
+  }
   size();
   window.addEventListener("resize", size);
   for (const d of document.querySelectorAll("details")) d.addEventListener("toggle", size);

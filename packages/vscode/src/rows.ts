@@ -1,5 +1,6 @@
 /** What the panel's rows say: labels, descriptions, spoken text and menus. No `vscode` import. */
 import {
+  asDecided,
   type Changeset,
   canUndo,
   changeSummary,
@@ -44,7 +45,10 @@ export function actionsTitle(it: Item, get?: (id: string) => Item | undefined): 
   return `${it.id}: ${itemLabel(it, get).slice(shortId(it.id).length).trim()}`;
 }
 
-export function itemLabel(it: Item, get?: (id: string) => Item | undefined): string {
+export function itemLabel(item: Item, get?: (id: string) => Item | undefined): string {
+  // An accepted change says what is in your file, your wording included: History showed the
+  // agent's beside "accepted" (follow-up testing cdb7007).
+  const it = asDecided(item);
   const n = shortId(it.id);
   switch (it.kind) {
     case "add-file":
@@ -54,7 +58,8 @@ export function itemLabel(it: Item, get?: (id: string) => Item | undefined): str
     case "rename-file":
       return `${n}  rename ${it.oldFile} → ${it.file}`;
     case "binary":
-      return `${n}  binary ${it.file}`;
+      // Renamed: the old name was nowhere (follow-up testing cdb7007).
+      return it.oldFile ? `${n}  rename ${it.oldFile} → ${it.file}${it.oldBlob === it.newBlob ? "" : " and replace it"} (binary)` : `${n}  binary ${it.file}`;
     default:
       if (it.move) {
         if (movesOut(it)) return `${n}  ⇣ moved out: “${oneLine(it.oldText, 40)}”`;
@@ -141,6 +146,8 @@ export function itemSpoken(it: Item, line?: number, unread = 0, profile = profil
     ...(it.thread.length ? [`${plural(it.thread.length, "message")}${unread ? `, ${unread} new` : ""}`] : []),
   ];
   const state = [STATUS_TEXT[it.status], ...extra].join(", ");
+  if (it.kind === "binary" && it.oldFile)
+    return `Change ${it.id}, rename ${it.oldFile} to ${it.file}${it.oldBlob === it.newBlob ? "" : " and replace it"}, binary file, ${state}`;
   if (it.kind !== "modify") return `Change ${it.id}, ${it.kind.replace("-", " ")} ${where}, ${state}`;
   // What it says: your wording if you have one, or the text it was accepted with.
   const text = isAccepted(it) ? it.resolution.appliedText : isLiveItem(it) ? (it.draft ?? it.newText) : it.newText;
@@ -234,7 +241,8 @@ export function statusView(s: {
  * - `part.live`, `part.done`
  * - `item.live.<kind>[.pdf|.rendered]`, `item.done.<kind>[.pdf][.undo]` (kind: the item's; `.pdf`: it
  *   has a PDF preview; `.rendered`: VS Code renders it; `.undo`: its decision can still be undone)
- * - `file.live`, `file.done` (grouped by file; live: it has changes waiting), `older` (History's older rounds of a file)
+ * - `file.live`, `file.live.whole`, `file.done` (grouped by file; live: it has changes waiting; whole: only
+ *   whole-file ones, an added or renamed file, say, so there is nothing for *Review file*), `older` (History's older rounds of a file)
  */
 export function contextValueOf(node: Node, model: TreeModel): string {
   switch (node.type) {
@@ -246,8 +254,11 @@ export function contextValueOf(node: Node, model: TreeModel): string {
       return "notes";
     case "changeset":
       return model.liveCount((i) => i.changeset === node.changeset.id) ? "changeset.live" : "changeset.done";
-    case "file":
-      return model.liveCount((i) => i.agent === node.agent.id && i.file === node.file) ? "file.live" : "file.done";
+    case "file": {
+      const of = (i: Item) => i.agent === node.agent.id && i.file === node.file;
+      if (!model.liveCount(of)) return "file.done";
+      return model.liveCount((i) => of(i) && i.kind === "modify") ? "file.live" : "file.live.whole";
+    }
     case "older":
       return "older";
     case "group":

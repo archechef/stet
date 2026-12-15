@@ -1,5 +1,5 @@
 /** Agent workspaces (§7.1): create, refresh, archive, find and notify agents, and their status. */
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { AgentFiles } from "../agentfiles.js";
 import { captureContext } from "../anchor.js";
@@ -29,7 +29,7 @@ import { isInside, pathExists, samePath } from "../paths.js";
 import { writeInside } from "../safefs.js";
 import type { AgentStatus, Stet } from "../service.js";
 import { changedToolConfigs, type WorkspaceResult, writeWorkspaceFiles } from "../workspace.js";
-import { verifyAgentWorktree } from "../worktree.js";
+import { verifyAgentWorktree, worktreeHead } from "../worktree.js";
 import { now } from "./common.js";
 
 export class Agents {
@@ -271,7 +271,7 @@ export class Agents {
     if (agent.state !== "active" || !(await usesJj(this.stet.mainPath))) return;
     const gitDir = await this.checkWorktree(agent.worktree).catch(() => null);
     if (!gitDir) return;
-    const head = (await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "")).trim();
+    const head = await worktreeHead(agent.worktree, gitDir).catch(() => ""); // unsafe or unreadable: the workspace check says so
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head)) return;
     const ref = `refs/heads/${agent.branch}`;
     const tip = await this.stet.repo.revParse(ref);
@@ -422,8 +422,9 @@ export class Agents {
       ).length;
       const syncNeeded = agent.baseCommit !== base && (await tree(agent.baseCommit)) !== (await tree(base));
       const notesWaiting = notes.filter((n) => n.agent === agent.id && n.state === "open" && !n.deliveredAt).length;
+      const notesOpen = notes.filter((n) => n.agent === agent.id && n.state === "open" && n.deliveredAt).map((n) => n.id);
       const missingAccepted = missing.filter((m) => m.item.agent === agent.id).map((m) => m.item.id);
-      out.push({ agent, mainBranch: cfg.mainBranch, base, syncNeeded, counts, unreadFeedback: unread, notesWaiting, missingAccepted });
+      out.push({ agent, mainBranch: cfg.mainBranch, base, syncNeeded, counts, unreadFeedback: unread, notesWaiting, notesOpen, missingAccepted });
     }
     return out;
   }

@@ -41,7 +41,8 @@ export class UndoStack {
     void vscode.commands.executeCommand("setContext", "stet.canUndo", this.decisions.length > 0);
     const d = this.decisions.at(-1);
     if (!d) return void this.undoButton.hide();
-    const label = `Undo the ${d.what} of ${d.ids.length > 3 ? `${d.ids.length} changes` : d.ids.join(", ")}`;
+    // Ids repeat across projects: which project's 1.1 (follow-up testing cdb7007).
+    const label = `Undo the ${d.what} of ${d.ids.length > 3 ? `${d.ids.length} changes` : d.ids.join(", ")}${this.ext.replies.inWhich(d.project)}`;
     this.undoButton.text = `$(discard) Undo`;
     this.undoButton.tooltip = `${label} (u in the Stet panel)`;
     this.undoButton.accessibilityInformation = { label, role: "button" };
@@ -94,7 +95,7 @@ export class UndoStack {
         const r = await vscode.window.withProgress(
           {
             location: todo.length > 20 ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window,
-            title: `Stet: undoing the ${d.what} of ${plural(todo.length, "change")}…`,
+            title: `Stet: undoing the ${d.what} of ${plural(todo.length, "change")}${this.ext.replies.inWhich(d.project)}…`,
           },
           () => d.project.stet.undoMany(todo, { decisions: d.decisions }),
         );
@@ -106,7 +107,7 @@ export class UndoStack {
     void vscode.commands.executeCommand("setContext", "stet.canUndo", this.decisions.length > 0);
     if (!settled) return; // it said why; the same decision is next again
     if (undone.length) announce(`$(discard) Undid the ${d.what} of ${[...new Set(undone)].join(", ")}${this.ext.replies.inWhich(d.project)}`, 5000);
-    else announce(`$(info) The ${d.what} of ${d.ids.join(", ")} was already undone or decided again`, 5000);
+    else announce(`$(info) The ${d.what} of ${d.ids.join(", ")}${this.ext.replies.inWhich(d.project)} was already undone or decided again`, 5000);
   }
 
   /** Undo a decision from the History: the change is pending again (an accept is taken out of your file). */
@@ -123,7 +124,7 @@ export class UndoStack {
     if (r) {
       const what = item.status === "accepted" ? "accept" : item.status === "needs_revision" ? "revision request" : "rejection";
       announce(
-        `$(discard) Undid the ${what} of ${r.reopened.map((i) => i.id).join(", ")}` +
+        `$(discard) Undid the ${what} of ${r.reopened.map((i) => i.id).join(", ")}${this.ext.replies.inWhich(p)}` +
           (r.restored.length ? `; ${r.restored.map((i) => i.id).join(", ")} pending again too` : ""),
         5000,
       );

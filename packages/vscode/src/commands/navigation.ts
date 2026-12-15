@@ -90,11 +90,17 @@ export class Navigation {
     }
     const key = projectQuery(p.mainPath);
     const mk = (side: string) => vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${item.file}`, query: `${key}&id=${item.id}&side=${side}` });
-    await vscode.commands.executeCommand("vscode.diff", mk("before"), mk("after"), `${item.id} ${item.file}${inProject(p)} (${diffSides(item)})`, {
-      preview: true,
-      preserveFocus,
-      viewColumn: this.columnFor(mk("after")),
-    });
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      mk("before"),
+      mk("after"),
+      `${item.id} ${item.oldFile ? `${item.oldFile} → ` : ""}${item.file}${inProject(p)} (${diffSides(item)})`,
+      {
+        preview: true,
+        preserveFocus,
+        viewColumn: this.columnFor(mk("after")),
+      },
+    );
   }
 
   /**
@@ -113,7 +119,7 @@ export class Navigation {
   }
 
   /** The user's text of a file as the editor has it (unsaved edits included), LF. */
-  private async currentText(p: Project, file: string): Promise<string> {
+  async currentText(p: Project, file: string): Promise<string> {
     const uri = p.fileUri(file);
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) ?? (await vscode.workspace.openTextDocument(uri));
     return toLf(doc.getText());
@@ -147,14 +153,21 @@ export class Navigation {
  * A side of a whole-file change to a file that isn't UTF-8 text. Text with a few bytes that aren't
  * UTF-8 is shown, those bytes marked ⟨0x..⟩ and invisible characters made visible, so it can be
  * read before it is approved: both sides said only "(binary file)" (release readiness 0d3e305, P1).
- * A binary file says whether it is added, deleted or replaced, and which version this side is.
+ * A binary file says whether it is added, deleted, replaced or renamed (with its bytes as they were,
+ * or replaced too), and which version this side is. A rename showed as a replacement with the same
+ * version on both sides (follow-up testing cdb7007).
  */
-export function binarySide(item: Pick<Item, "file" | "oldBlob" | "newBlob" | "shownText">, after: boolean): string {
+export function binarySide(item: Pick<Item, "file" | "oldFile" | "oldBlob" | "newBlob" | "shownText">, after: boolean): string {
   const text = item.shownText?.[after ? "new" : "old"];
   const note = "(Not UTF-8 text: bytes that aren't UTF-8 are shown as ⟨0x..⟩; accepting writes the file byte for byte.)\n\n";
   if (item.shownText) return text === null || text === undefined ? note : note + printable(text);
   const blob = after ? item.newBlob : item.oldBlob;
   const how = !item.oldBlob ? "added" : !item.newBlob ? "deleted" : "replaced";
+  if (item.oldFile && item.oldBlob && item.newBlob) {
+    const same = item.oldBlob === item.newBlob;
+    const what = same ? "renamed, its contents unchanged" : "renamed and replaced";
+    return `(binary file ${item.oldFile} → ${item.file}, ${what}: ${after ? `proposed name ${item.file}` : `current name ${item.oldFile}`}, version ${blob!.slice(0, 12)})`;
+  }
   if (!blob) return `(binary file ${item.file}: ${after ? "deleted" : "not there before"})`;
   return `(binary file ${item.file}, ${how}: ${after ? "proposed" : "current"} version ${blob.slice(0, 12)})`;
 }

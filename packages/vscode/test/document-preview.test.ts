@@ -1,11 +1,12 @@
 /** The PDF preview of the whole document with every change to decide, and going to a change in it. */
 import type { DocumentPreviewResult } from "@stet/core";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { PreviewPanel } from "../src/preview.js";
 import { documentPage } from "../src/previewPage.js";
 import type { Project } from "../src/project.js";
-import { barKey, changeKey, documentNote, pageTyped, syncedSpot, viewerKey } from "../src/webview/keys.js";
+import { barKey, changeKey, documentNote, elsewhereNote, pageTyped, syncedSpot, viewerKey } from "../src/webview/keys.js";
+import { fakePage } from "./fake-dom.js";
 import { fake } from "./fake-vscode.js";
 
 beforeEach(() => fake.reset());
@@ -250,5 +251,109 @@ describe("the panel's whole document view", () => {
     view.receive!({ type: "document" });
     await tick();
     expect(calls.at(-1)!.opts).toEqual({ around: "1.2" });
+  });
+
+  it("switches to the document of a change in another one", async () => {
+    const { p, calls } = project();
+    const q = panel();
+    q.showDocument(p, "1.1");
+    await tick();
+    calls[0]!.done(READY);
+    await tick();
+    fake.webviews[0]!.webview.receive!({ type: "document", id: "1.2" });
+    await tick();
+    expect(calls.at(-1)!.opts).toEqual({ around: "1.2" });
+  });
+});
+
+describe("the whole document's page at work (follow-up testing cdb7007)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  /** The page's script run on the page of `result`, with every page it asks for sent at once. */
+  async function open(result: DocumentPreviewResult, start?: string) {
+    const p = fakePage(page(result, start));
+    for (const [k, v] of Object.entries(p.globals)) vi.stubGlobal(k, v);
+    vi.resetModules();
+    // Not a literal: the script is type-checked with the DOM's types (tsconfig.webview.json), the tests without them.
+    const script: string = "../src/webview/preview.js";
+    await import(/* @vite-ignore */ script);
+    /** Answer the pages asked for since the last time. */
+    let answered = 0;
+    const answer = () => {
+      for (; answered < p.posted.length; answered++) {
+        const m = p.posted[answered]!;
+        if (m.type === "page") p.send({ ...m, src: `${m.version}${m.n}`, width: 100, height: 100 });
+      }
+    };
+    answer();
+    return { ...p, answer };
+  }
+
+  const ways: [string, (p: Awaited<ReturnType<typeof open>>) => void, string][] = [
+    ["Previous page", (p) => p.click("prev"), "1"],
+    ["Next page", (p) => p.click("next"), "3"],
+    ["Page Up on the page", (p) => p.frame.fire("keydown", { key: "PageUp" }), "1"],
+    ["End on the page", (p) => p.frame.fire("keydown", { key: "End" }), "3"],
+    ["Before", (p) => p.click("show-before"), "1"],
+    ["B on the page", (p) => p.frame.fire("keydown", { key: "b" }), "1"],
+    ["Next change", (p) => p.click("next-change"), "3"],
+  ];
+  for (const [how, act, want] of ways)
+    it(`clears the error of a wrong page number when ${how} puts a valid page there`, async () => {
+      const p = await open(READY, "1.1");
+      p.click("next"); // page 2
+      p.answer();
+      p.el("pagein").value = "2abc";
+      p.el("pagein").fire("change");
+      expect([p.el("pageerr").hidden, p.el("pagein").getAttribute("aria-invalid")]).toEqual([false, "true"]);
+      act(p);
+      p.answer();
+      expect(p.el("pagein").value).toBe(want);
+      expect([p.el("pageerr").hidden, p.el("pageerr").textContent, p.el("pagein").getAttribute("aria-invalid")]).toEqual([true, "", null]);
+    });
+
+  const TWO: DocumentPreviewResult = {
+    ...READY,
+    changes: [READY.changes[0]!, { id: "1.3", file: "ch/extra.typ", after: null, before: null, document: "supplement.typ" }],
+  };
+
+  it("says which document it shows, and which changes are in another", () => {
+    const h = page(TWO);
+    expect(h).toContain("Document: <strong>main.typ</strong>, with the change to decide");
+    expect(h).toContain("1 change is in another document.");
+    expect(h).toContain(">1.3 · in supplement.typ · change 1.3</option>");
+  });
+
+  it("says so when the change selected is in another document, and offers to switch", async () => {
+    const p = await open(TWO, "1.1");
+    expect([p.el("marknote").hidden, p.el("switch").hidden]).toEqual([true, true]);
+    p.send({ type: "goto", id: "1.3" });
+    p.answer();
+    expect(p.el("marknote").textContent).toBe("1.3 is in another document, supplement.typ. This preview shows main.typ.");
+    expect([p.el("marknote").hidden, p.el("switch").hidden, p.el("switch-document").textContent]).toEqual([false, false, "Show supplement.typ"]);
+    expect(p.el("pagein").value).toBe("1"); // the document stays
+    p.click("switch-document");
+    expect(p.posted.at(-1)).toEqual({ type: "document", id: "1.3" });
+    p.send({ type: "goto", id: "1.1" });
+    p.answer();
+    expect([p.el("marknote").hidden, p.el("switch").hidden]).toEqual([true, true]);
+  });
+
+  it("says so when the change selected is left out of the preview, until one in it is selected", async () => {
+    const p = await open(READY, "1.1");
+    p.send({ type: "goto", id: "2.1" });
+    expect(p.el("marknote").textContent).toBe(elsewhereNote("2.1", "main.typ"));
+    expect(p.el("switch").hidden).toBe(true);
+    p.send({ type: "goto", id: "1.1" });
+    p.answer();
+    expect(p.el("marknote").hidden).toBe(true);
+  });
+
+  it("opened at a change on no page, shows the first page and the note", async () => {
+    const p = await open(READY, "1.4");
+    expect(p.posted).toContainEqual({ type: "page", version: "after", n: 1 });
+    expect(p.el("marknote").textContent).toMatch(/1\.4 has no place of its own/);
   });
 });

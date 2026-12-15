@@ -34,8 +34,8 @@ export type { SetupAction, SpokenRules, SyntaxRules, Typesetter } from "./lang/p
 export { describeFeedback, StetMcpServer, serveStdio } from "./mcp.js";
 export * from "./model.js";
 export { type MoveChange, moveChangesOf } from "./moves.js";
-export { type DeliveredNote, describeNote } from "./notes.js";
-export { foldPath, pathExists } from "./paths.js";
+export { type DeliveredNote, describeNote, describeRefusal, SyncRefused } from "./notes.js";
+export { foldPath, isInside, pathExists } from "./paths.js";
 export type { ChangeSpot, DocumentChange, DocumentPreviewResult, Missing, PageSide, PageView, PreviewImage, PreviewResult } from "./preview/builder.js";
 export type { PreviewConfig, PreviewEnv } from "./preview/env.js";
 export type { Box, SyncPoint } from "./preview/words.js";

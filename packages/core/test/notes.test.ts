@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { describeFeedback } from "../src/mcp.js";
 import { describeNote } from "../src/notes.js";
-import { edit, PAPER, setup } from "./helpers.js";
+import { edit, git, PAPER, setup } from "./helpers.js";
 
 describe("reviewer notes", () => {
   it("arrive at the agent's next sync, located in its workspace, once", async () => {
@@ -101,5 +101,45 @@ describe("resolved notes can be opened again (test report v0.16)", () => {
     // Open already: nothing happens.
     await stet.reopenNote(n.id);
     expect(await stet.feedback("a")).toEqual([]);
+  });
+});
+
+describe("a note whose file was renamed (follow-up testing cdb7007)", () => {
+  it("lists the files it could be on, those that hold its passage first, and moves there with its thread", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER, "a.tex": "Another file.\n", "data.csv": "1\n" });
+    await stet.newAgent("a");
+    const start = PAPER.indexOf("effective in practice");
+    const note = await stet.addNote("a", { file: "main.tex", start, end: start + 21 }, "Say how effective.");
+    await stet.replyNote(note.id, "And cite.", "user");
+    git(repo, "mv", "main.tex", "paper.tex");
+    expect(await stet.notePlaces(note.id)).toEqual([
+      { file: "paper.tex", holds: true },
+      { file: "a.tex", holds: false },
+      { file: "data.csv", holds: false },
+    ]);
+    const text = `% new\n${PAPER}`;
+    const at = stet.locateNoteInText(note, text)!;
+    await stet.moveNote(note.id, { file: "paper.tex", ...at, text });
+    const moved = await stet.getNote(note.id);
+    expect(moved).toMatchObject({ file: "paper.tex", text: "effective in practice", body: "Say how effective." });
+    expect(moved.range.start).toBe(start + 6);
+    expect(moved.thread).toHaveLength(1);
+    await expect(stet.moveNote(note.id, { file: "../x.tex", start: 0, end: 1, text })).rejects.toThrow(/not a file in the project/);
+    await expect(stet.moveNote(note.id, { file: "a.tex", start: 3, end: 3, text })).rejects.toThrow(/Select the passage/);
+  });
+});
+
+describe("notes that arrive with a refused sync (follow-up testing cdb7007)", () => {
+  it("say that they came and aren't sent again, and stay in the agent's status", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    await stet.addNote("a", { file: "main.tex", fromLine: 4 }, "Shorter.");
+    edit(wt, "main.tex", "the problem", "the question");
+    await expect(stet.sync("a")).rejects.toThrow(/Submit them[\s\S]*refused, but a note from the reviewer arrived with it, and won't be sent again:\nNOTE N1/);
+    expect((await stet.agentStatus("a")).notesOpen).toEqual(["N1"]);
+    await stet.resolveNote("N1");
+    expect((await stet.agentStatus("a")).notesOpen).toEqual([]);
+    // Nothing waiting: the refusal alone.
+    await expect(stet.sync("a")).rejects.toThrow(/before syncing\.$/);
   });
 });

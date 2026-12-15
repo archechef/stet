@@ -234,3 +234,78 @@ describe("the command line", () => {
     expect(stet(repo, "review", "--all").out).toMatch(/needs revision/);
   });
 });
+
+describe("notes with a refused sync (follow-up testing cdb7007)", () => {
+  it("name the CLI's reply command, say they arrived, and stay listed", async () => {
+    const { stet: s } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await s.newAgent("a");
+    await s.addNote("a", { file: "main.tex", fromLine: 4 }, "Shorter.");
+    edit(wt, "main.tex", "the problem", "the question");
+    const r = stet(wt, "sync");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("NOTE N1 from the reviewer");
+    expect(r.err).toContain("stet reply N1 -m");
+    expect(r.err).not.toContain("stet_reply");
+    expect(r.err).toContain("won't be sent again (`stet notes --agent a` lists it)");
+    expect(stet(wt, "status").out).toContain("Open notes from the reviewer: N1");
+    expect(stet(wt, "notes", "--agent", "a").out).toContain("N1");
+  });
+});
+
+describe("what the CLI suggests next (follow-up testing cdb7007)", () => {
+  it("points to the workspaces there are for an agent's command in the project folder", async () => {
+    const { repo, stet: s } = await setup({ "main.tex": PAPER });
+    // None yet: create one.
+    expect(stet(repo, "status").err).toContain("stet agent new <name>");
+    await s.newAgent("helper");
+    for (const c of ["status", "list"]) {
+      const r = stet(repo, c);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("`stet review`");
+      expect(r.err).toContain("`--agent <name>` (there is: helper)");
+      expect(r.err).not.toContain("agent new");
+    }
+    expect(stet(repo, "status", "--agent", "helper").out).toContain("Agent helper");
+  });
+
+  it("offers accept and reject only where there is something to decide and the reviewer is", async () => {
+    const { repo, stet: s } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await s.newAgent("a");
+    edit(wt, "main.tex", "the problem", "the question");
+    const [item] = (await s.submit("a", { title: "t" })).items;
+    expect(stet(repo, "review", "--all").out).toContain("stet accept <id>");
+    const inside = stet(wt, "review").out;
+    expect(inside).not.toContain("stet accept");
+    expect(inside).toContain("a's workspace: the reviewer decides");
+    await s.accept([item!.id]);
+    const all = stet(repo, "review", "--all").out;
+    expect(all).not.toContain("stet accept <id>");
+    expect(all).toContain("None of these waits for a decision");
+    expect(stet(wt, "review", "--all").out).not.toMatch(/stet (accept|commit|share)/);
+  });
+
+  it("names the stet_group tool only to agents that have it", async () => {
+    const { stet: s } = await setup({ "main.tex": PAPER });
+    for (const kind of ["other", "codex"] as const) {
+      const { worktree: wt } = await s.newAgent(kind, { kind });
+      edit(wt, "main.tex", "the problem", "the question");
+      edit(wt, "main.tex", "effective in practice", "effective in real use");
+      const out = stet(wt, "submit", "-t", "two").out;
+      expect(out).toContain("`stet submit --groups <file.json>`");
+      expect(out.includes("stet_group")).toBe(kind === "codex");
+    }
+  });
+
+  it("says how to switch back when the project is on another branch", async () => {
+    const { repo, stet: s } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await s.newAgent("a");
+    edit(wt, "main.tex", "the problem", "the question");
+    const [item] = (await s.submit("a", { title: "t" })).items;
+    const main = git(repo, "branch", "--show-current");
+    git(repo, "switch", "-qc", "side");
+    const r = stet(repo, "accept", item!.id);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`(\`git switch ${main}\`)`);
+    expect(read(repo, "main.tex")).toBe(PAPER);
+  });
+});

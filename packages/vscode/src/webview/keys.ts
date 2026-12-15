@@ -81,6 +81,11 @@ export function documentNote(
   return markNote(side, spot, true).replace(/^Nothing to mark on this page: the change/, `Nothing of ${id} to mark here: it`);
 }
 
+/** The note when the change gone to isn't in the document shown: in another one, or left out of the preview. */
+export function elsewhereNote(id: string, root: string, document?: string): string {
+  return document ? `${id} is in another document, ${document}. This preview shows ${root}.` : `${id} isn't in this preview of ${root}.`;
+}
+
 /**
  * The same place in the other version of the whole document: from `page` and `y` (PDF points from
  * the page's top) of version `from`, by the pair of `sync` nearest to it on that page, moved by the

@@ -313,6 +313,6 @@ export interface Typesetter {
   excerpt(log: string): string;
   /** The words the source typesets, roughly, normalised as the page's words are (`normWord`). */
   plainWords(source: string): string[];
-  /** Where a missing file isn't: "your TeX installation (tlmgr install …)". */
-  installHint(env: PreviewEnv, extras: boolean): string;
+  /** Where the missing `files` aren't, and how they get there: "your TeX installation (tlmgr install …)". */
+  installHint(env: PreviewEnv, extras: boolean, files: readonly string[]): string;
 }

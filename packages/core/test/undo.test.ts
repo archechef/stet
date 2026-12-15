@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { Stet } from "../src/index.js";
 import { describeFeedback } from "../src/mcp.js";
 import { edit, LABELLED, PAPER, read, renamed, setup, write } from "./helpers.js";
 
@@ -348,5 +349,40 @@ describe("many changes at once", () => {
     const res = await stet.undoMany(r.items.map((i) => i.id));
     expect(res.reopened.map((i) => i.id).sort()).toEqual(r.items.map((i) => i.id).sort());
     expect(read(repo, "main.tex")).toBe(PAPER);
+  });
+});
+
+describe("your saved wording of a change (follow-up testing cdb7007)", () => {
+  for (const how of ["accept", "reject"] as const)
+    it(`comes back when its ${how} is undone, also in a new process, and is what a later accept takes`, async () => {
+      const { stet, repo } = await setup({ "main.tex": PAPER });
+      const { worktree: wt } = await stet.newAgent("a");
+      edit(wt, "main.tex", "effective in practice", "effective in real use");
+      const id = (await stet.submit("a", { title: "t" })).items[0]!.id;
+      const agents = (await stet.getItem(id))!.newText;
+      await stet.setDraft(id, `${agents} (mine)`);
+      await stet[how]([id]);
+      const again = await Stet.open(repo);
+      await again.undo(id);
+      const it2 = (await (await Stet.open(repo)).getItem(id))!;
+      expect([it2.status, it2.draft]).toEqual(["pending", `${agents} (mine)`]);
+      await again.accept([id]);
+      expect(read(repo, "main.tex")).toContain(`${agents} (mine)`);
+    });
+
+  it("is the saved one, not the text of an accept that gave another", async () => {
+    const { stet } = await setup({ "main.tex": PAPER });
+    const { worktree: wt } = await stet.newAgent("a");
+    edit(wt, "main.tex", "effective in practice", "effective in real use");
+    const id = (await stet.submit("a", { title: "t" })).items[0]!.id;
+    await stet.setDraft(id, "saved");
+    await stet.accept([id], { edited: { [id]: "given" } });
+    await stet.undo(id);
+    expect((await stet.getItem(id))!.draft).toBe("saved");
+    // Back to the agent's wording, then rejected and undone: no old draft returns.
+    await stet.clearDraft(id);
+    await stet.reject([id]);
+    await stet.undo(id);
+    expect((await stet.getItem(id))!.draft).toBeUndefined();
   });
 });

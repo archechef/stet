@@ -154,12 +154,13 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
   if (!r) body = `<p class="muted">Compiling the document with all the changes… The page appears here when it's ready.</p>`;
   else if (r.status === "ready") {
     const label = (c: (typeof r.changes)[number]) =>
-      `${c.id} · ${c.after ? `p. ${c.after.page}` : c.before ? `p. ${c.before.page} before` : "not on a page"} · ${describe(c.id)}`;
+      `${c.id} · ${c.after ? `p. ${c.after.page}` : c.before ? `p. ${c.before.page} before` : c.document ? `in ${c.document}` : "not on a page"} · ${describe(c.id)}`;
     data = {
       mode: "document",
       pages: r.pages,
       sync: r.sync ?? [],
-      changes: r.changes.map((c) => ({ id: c.id, label: label(c), after: c.after, before: c.before })),
+      root: r.root,
+      changes: r.changes.map((c) => ({ id: c.id, label: label(c), after: c.after, before: c.before, ...(c.document ? { document: c.document } : {}) })),
       start: start && r.changes.some((c) => c.id === start) ? start : (r.changes.find((c) => c.after)?.id ?? null),
     };
     const left = r.left?.length
@@ -167,8 +168,10 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
           .map((l) => `<li>${html(l.id)}: ${html(l.reason)}</li>`)
           .join("")}</ul></details>`
       : "";
+    const others = r.changes.filter((c) => c.document).length;
+    const here = r.changes.length - others;
     body =
-      `<p class="muted">${html(r.root)} with ${r.changes.length === 1 ? "the change" : `all ${r.changes.length} changes`} to decide, as accepting them would make it (your saved wording where you have one).</p>` +
+      `<p class="muted">Document: <strong>${html(r.root)}</strong>, with ${here === 1 ? "the change" : `all ${here} changes`} to decide, as accepting them would make it (your saved wording where you have one).${others ? ` ${others === 1 ? "1 change is" : `${others} changes are`} in another document.` : ""}</p>` +
       left +
       (r.warning
         ? `<p class="warn">${html(r.warning.message)}</p>${extrasButton(r.warning.missing)}${RETRY}<details><summary>${html(r.typesetter)} log</summary><pre>${html(r.warning.log)}</pre></details>`
@@ -197,6 +200,7 @@ export function documentPage({ project, result: r, describe, start, cspSource, n
       `<p id="keys" class="muted keys" hidden>With the page selected (click it): N and P: next and previous change · Enter: show it in the editor · click a mark: its change · A and B: after and before, at the same place · Page Up/Down: turn pages · Home/End: first and last page · G (also from the bar): type a page number · Ctrl/Cmd + wheel or + and −: zoom · drag or arrow keys: move</p>` +
       `</div>` +
       `<p id="marknote" class="warn" role="status" hidden></p>` +
+      `<p id="switch" hidden><button id="switch-document">Show its document</button></p>` +
       `<div class="page tall doc" tabindex="0" role="region" aria-label="A page of the document; arrow keys move it, + and − zoom, Page Up and Page Down turn pages, Home and End go to the first and last, G to a page by its number, A and B show the same place with and without the changes, N and P go to the next and previous change"><div class="sheet"><img alt="A page of the document with the changes" draggable="false"></div></div>`;
   } else if (r.status === "no-spot") body = `<p class="muted">${html(r.message)}</p>`;
   else if (r.status === "failed") body = `<p class="warn">${html(r.message)}</p>${extrasButton(r.missing)}${RETRY}<pre>${html(r.log)}</pre>`;

@@ -109,7 +109,7 @@ Run these in your project folder (in an agent's workspace they are refused, so a
 | `stet show <12.3\|G3\|C12\|N3> [--full]` | Shows a change with its context, a group or round with its members, or a note with its thread. Added and deleted files show their first 40 lines and say how many more there are; `--full` shows them whole. |
 | `stet accept <12.3\|G3\|G3.2\|C12>… [--text <t> \| --text-file <f>] [--force] [--confirm] [--commit \| --no-commit]` | Applies changes to your files. `G3.2` accepts part 2 of group G3; `C12` accepts every pending change of round 12. `--text`/`--text-file` accepts one item with your own wording. `--force` accepts part of a linked group (or of one of its parts) anyway, which marks the group broken. `--confirm` is needed for changes to files that take effect: a `latexmkrc` (run by latexmk), `.gitattributes`, commit hooks, `.vscode/`, `CLAUDE.md`/`AGENTS.md`, agent tool settings, a Makefile (the full list is in SECURITY.md); `stet review` and `stet show` flag them with ⚠. |
 | `stet reject <12.3\|G3\|G3.2\|C12>… [-m <reason>] [--all \| --revise-rest \| --only]` | Rejects changes (`C12`: every pending change of round 12); the agent gets the reason. For a member of a linked group, choose `--all` (reject the whole group, or the whole part if the group has parts), `--revise-rest` (reject this one and ask for revisions of the rest) or `--only`. |
-| `stet undo <12.3>` | Undoes a rejection, a revision request the agent hasn't answered yet, or an accept until you commit it (the change is taken out of your file again): the change is pending again, and so are changes the accept made stale. Changes decided together (a linked group, a move) are undone together. The agent is told. A rejection is undone only while the change still applies to your file and no pending change of the agent competes for the same text; else nothing is undone, and it says why. |
+| `stet undo <12.3>` | Undoes a rejection, a revision request the agent hasn't answered yet, or an accept until you commit it (the change is taken out of your file again): the change is pending again, and so are changes the accept made stale. A wording you gave it is kept. Changes decided together (a linked group, a move) are undone together. The agent is told. A rejection is undone only while the change still applies to your file and no pending change of the agent competes for the same text; else nothing is undone, and it says why. |
 | `stet preview <12.3>` | PDF preview of a change: writes images of the page region after and before the change and prints their paths. Says so when the change has no place on the page, or when the document doesn't compile. |
 | `stet preview <12.3> --page <n> [--before]` | A whole page of the preview as an image: of the version with the change, or `--before` it. |
 | `stet preview all [--retry]` | The whole document with every change still to be decided, applied as accepting them all would (your saved wording where you have one), compiled once: lists each change's page with and without the changes. Changes proposed against another version of the project, or overlapping one already in it, are listed as left out. |
@@ -143,7 +143,7 @@ Shared are your tracked files, files you staged with `git add`, and new `.tex`, 
 
 **When changes are committed:** by default, accepting only writes your files, and `stet commit` makes one commit for the whole review. With `"autoCommit": "when-clean"` in `.git/stet/config.json`, each accept is committed right away, unless the file had your own uncommitted edits.
 
-**Example:**
+**Example** (with the ids `stet review` lists in your project in place of these):
 
 ```bash
 stet review
@@ -164,7 +164,7 @@ Agents normally use the Stet tools through MCP (see [agents.md](agents.md)). The
 
 | Command | What it does |
 |---|---|
-| `stet status` | Item counts, unread feedback, and whether the agent must sync before new work. |
+| `stet status` | Item counts, unread feedback, whether the agent must sync before new work, and the notes open for it. In your project folder: `--agent <name>`. |
 | `stet submit -t <title> [-m <rationale>] [--groups <file.json\|->] [--notes <file.json>]` | Submits the workspace's edits for review (Stet commits them). |
 | `stet sync` | Moves the workspace onto your latest text: accepted changes become part of it, rejected ones disappear, pending ones stay. Also prints the reviewer's notes waiting for this agent. |
 | `stet feedback [--peek]` | New decisions and comments since the last call; `--peek` leaves them unread. |
@@ -236,7 +236,7 @@ Run `stet doctor` first. Common messages:
 |---|---|
 | `Stet is not set up in this repository` | Run `stet init` in the project folder. |
 | `… is linked with …` | Accept or reject the whole group, or pass `--force`, `--all`, `--revise-rest` or `--only`. |
-| `Your project folder is on '…', not 'master'` | Switch back to the main branch before accepting or committing. |
+| `Your project folder is on '…', not 'master'` | Switch back to the main branch before accepting or committing, with the command it names (`git switch master`). |
 | `Nothing was applied: …` | An accept could not write every file (e.g. a path is a link or a file is locked). All files were restored. |
 | `Stet refuses to run git in …` | The workspace's git link was changed. Recreate the workspace (`stet agent archive <name> --remove`, then `stet agent new <name>`). |
 | `the reviewer archived this workspace` | The agent's workspace is archived. Create a new one. |

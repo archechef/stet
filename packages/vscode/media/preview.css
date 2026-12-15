@@ -48,9 +48,10 @@ body.vscode-high-contrast .rendered mark.change, body.vscode-high-contrast-light
 .bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--vscode-panel-border); margin-bottom: 4px; }
 .bar .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .bar .group { display: inline-flex; align-items: center; gap: 3px; }
-.bar .group.grow { flex: 1 1 22em; min-width: 0; }
+.bar .group.grow { flex: 1 1 22em; min-width: 0; max-width: 100%; }
 .bar .group label { margin-right: 3px; }
-.bar select { flex: 1 1 auto; min-width: 8em; max-width: 48em; padding: 2px 4px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); }
+/* The list gives way in a narrow panel: the buttons beside it stay in view. */
+.bar select { flex: 1 1 auto; width: 0; min-width: 2.5em; max-width: 48em; padding: 2px 4px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); }
 .bar input { width: 3.5em; padding: 2px 4px; text-align: right; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
 .bar input:focus, .bar select:focus { outline: 1px solid var(--vscode-focusBorder); }
 .bar .seg button { min-width: 4em; }
