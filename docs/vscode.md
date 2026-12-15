@@ -375,7 +375,7 @@ Without Podman, previews stay off. For material you trust, you can set `"preview
 
 A change in review to a Markdown file (`*.md`) offers **Rendered preview** instead (same places, `p` in the panel). The preview panel shows the block the change is in (the paragraph, list, table or whole code block, a few dozen lines at most) as VS Code's own Markdown preview renders it, after and before, with the changed text highlighted: green in *After*, red and struck through in *Before*. Nothing is compiled and nothing needs setting up, whatever `stet.pdfPreviews` says.
 
-- Links and images that use a reference definition elsewhere in the file render as links and images. Images come from your files in *Before* and from the agent's workspace in *After*, so a new figure shows; images from the web are not loaded. Links in the preview don't open.
+- Links and images that use a reference definition elsewhere in the file render as links and images. Images come from your files in *Before* and from the agent's workspace in *After*, so a new figure shows; images from the web are not loaded. Links in the preview don't open (hover one to see where it leads). HTML written in the Markdown shows with its formatting only: no styles, buttons, SVG drawings or embedded pages.
 - Maths (`$…$`) shows as VS Code's Markdown preview shows it, when its maths support is on.
 - It needs VS Code's built-in *Markdown Language Features* extension; if that is disabled, the panel says so.
 

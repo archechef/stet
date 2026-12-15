@@ -19,9 +19,12 @@ Fixes from the usability review of 0.25.0:
 - **Proposed text in green** announced "now green" and ticked itself while the workspace's settings kept another colour. Stet now checks the colour in effect, says which settings set it before changing yours, and the tick shows what applies.
 - The README and the VS Code guide name Markdown among the project types throughout.
 
-Security: an agent's workspace could still reach outside itself through its private git folder.
+Security, from the audit before 1.0:
 - **Links in place of git's files:** an agent can write its workspace's private git folder. Stet now opens the `HEAD`, `index` and `commondir` files there, and the workspace's `.git`, only as regular files of a sane size: a link is refused, so it can't make Stet take in or change a file elsewhere, and a named pipe can't make it wait forever.
 - **Files Stet merges its own entries into** in an agent's workspace (agent settings) are read the same way, without following links.
+- **Rendered Markdown previews** show only the formatting of HTML written in the Markdown. Buttons, styles and ids an agent puts there could pass for the preview's own controls, or change how it looks.
+- **`*.code-workspace` files** need the same extra confirmation as `.vscode/`: VS Code runs tasks and applies settings from them too.
+- **Publishing to Open VSX:** only the publish step gets the token, and the publisher is pinned with all its dependencies.
 
 Fixes from the follow-up testing of 0.25.0:
 - **Undo lost your wording.** Undoing a decision brought the change back with the agent's text, also when you had reworded it; your saved wording now comes back with it. History, and lists of decided changes, show the text you accepted, not the agent's.

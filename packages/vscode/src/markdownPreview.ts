@@ -26,6 +26,6 @@ export function localImages(html: string, resolve: (path: string) => string | nu
       }
     }
     const uri = path ? resolve(path) : null;
-    return `${head}${q}${uri ? uri.replace(/"/g, "%22") : ""}${q}`;
+    return `${head}${q}${uri ? uri.replace(/&/g, "&amp;").replace(/"/g, "%22").replace(/'/g, "%27") : ""}${q}`;
   });
 }

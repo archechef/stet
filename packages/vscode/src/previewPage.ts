@@ -22,12 +22,15 @@ const RETRY = `<p><button id="retry" title="Build this preview again, with what 
 
 /**
  * A change shown rendered by VS Code itself (Markdown): the block around it, before and after, as
- * HTML with the changed text between marks (`markdownPreview.ts`), its images already local.
+ * HTML with the changed text between marks (`markdownPreview.ts`), its images already local
+ * (`images`: the sources that may load). HTML in the Markdown comes through the renderer, so it
+ * may be an agent's: the page gets it as data, and its script shows what is allowed of it.
  */
 export interface RenderedResult {
   status: "rendered";
   before: string;
   after: string;
+  images?: string[];
 }
 
 /** What the preview panel shows: a PDF preview, or a rendered one. */
@@ -62,11 +65,11 @@ export function previewPage({ item, result: r, rendered, img, inCache, cspSource
       ? `<p class="muted">Rendering the change…</p>`
       : `<p class="muted">Building the preview… The change is already in the editor; its page appears here when it's compiled.</p>`;
   else if (r.status === "rendered") {
-    // The renderer's HTML: scripts can't run (the policy allows the page's own script only), and images are the project's.
+    pageData = { mode: "rendered", after: r.after, before: r.before, images: r.images ?? [] };
     body =
       `<p class="muted">As VS Code's Markdown preview shows it, the change marked.</p>` +
-      `<h3>After</h3><div class="rendered after" role="region" aria-label="After the change: ${html(what)}">${r.after}</div>` +
-      `<h3>Before</h3><div class="rendered before" role="region" aria-label="Before the change">${r.before}</div>`;
+      `<h3>After</h3><div id="rendered-after" class="rendered after" role="region" aria-label="After the change: ${html(what)}"></div>` +
+      `<h3>Before</h3><div id="rendered-before" class="rendered before" role="region" aria-label="Before the change"></div>`;
   } else if (r.status === "ready" && r.pages && inCache(r.pages.after.file) && (!r.pages.before || inCache(r.pages.before.file))) {
     const side = (s: PageSide) => ({
       page: s.page,

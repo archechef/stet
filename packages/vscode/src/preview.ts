@@ -155,6 +155,8 @@ export class PreviewPanel implements vscode.Disposable {
         this.dropAhead(); // nothing to build ahead for while it's closed
       });
       this.panel.webview.onDidReceiveMessage((m) => {
+        // Only what the page shown has a control for: a rendered change's page has none.
+        if (!offers(this.html, m?.type)) return;
         const project = this.doc?.project ?? this.current?.project;
         if (m?.type === "setup" && project) void this.setup(project).then(() => this.refresh());
         if (m?.type === "extras" && project) void this.extras(project).then(() => this.refresh());
@@ -386,12 +388,16 @@ export class PreviewPanel implements vscode.Disposable {
           : [];
     w.options = { enableScripts: true, localResourceRoots: [own("dist"), own("media"), ...pictures] };
     if (r?.status === "rendered" && trees) {
+      const allowed: string[] = [];
       const images = (root: string) => (path: string) => {
         const file = path.startsWith("/") ? join(root, path) : join(root, dirname(t.item.file), path);
         const rel = relative(root, file);
-        return rel.startsWith("..") || isAbsolute(rel) ? null : `${w.asWebviewUri(vscode.Uri.file(file))}`;
+        if (rel.startsWith("..") || isAbsolute(rel)) return null;
+        const uri = `${w.asWebviewUri(vscode.Uri.file(file))}`.replace(/"/g, "%22").replace(/'/g, "%27");
+        allowed.push(uri);
+        return uri;
       };
-      r = { ...r, before: localImages(r.before, images(trees.before)), after: localImages(r.after, images(trees.after)) };
+      r = { ...r, before: localImages(r.before, images(trees.before)), after: localImages(r.after, images(trees.after)), images: allowed };
     }
     // Which project, when the window has several: their ids are the same.
     const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
@@ -477,6 +483,22 @@ export function documentSig(p: Project): string {
   const live = (p.snapshot?.items ?? []).filter(isLiveItem).map((i) => [i.id, i.baseCommit, i.range.start, i.range.end, i.draft ?? i.newText]);
   return createHash("sha256").update(JSON.stringify(live)).digest("hex").slice(0, 16);
 }
+
+/** The controls that send each message, by their ids in the page (`previewPage.ts`). */
+const CONTROLS: Record<string, string[]> = {
+  setup: ["setup"],
+  extras: ["extras"],
+  root: ["root"],
+  retry: ["retry"],
+  document: ["all-changes", "switch-document"],
+  reveal: ["open-change"],
+  single: ["single-change"],
+  page: ["next"],
+};
+
+/** Whether the page `html` has a control that sends `type` (text in a page has its quotes escaped, so it can't pass for one). */
+export const offers = (html: string | undefined, type: unknown): boolean =>
+  typeof type === "string" && Object.hasOwn(CONTROLS, type) && CONTROLS[type]!.some((id) => html?.includes(` id="${id}"`));
 
 /** Where a rendered change's files are: the user's working copy before it, the agent's workspace after it. */
 function renderedTrees(t: Target): { before: string; after: string } {

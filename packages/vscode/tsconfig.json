@@ -9,6 +9,6 @@
     "moduleResolution": "Bundler"
   },
   "include": ["src"],
-  "exclude": ["src/webview/preview.ts", "src/webview/marks.ts"],
+  "exclude": ["src/webview/preview.ts", "src/webview/marks.ts", "src/webview/sanitize.ts"],
   "references": [{ "path": "../core" }]
 }

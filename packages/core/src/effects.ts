@@ -14,6 +14,7 @@ const EFFECTS: [RegExp, string][] = [
   [/(^|\/)\.gitmodules$/i, "git fetches the submodules it names"],
   [/(^|\/)(\.pre-commit-config\.ya?ml|\.husky\/.*|\.?lefthook(-local)?\.(ya?ml|json|toml))$/i, "it runs commands when you commit"],
   [/(^|\/)\.vscode\//i, "VS Code runs its tasks and applies its settings in this folder"],
+  [/\.code-workspace$/i, "VS Code runs its tasks and applies its settings when it is opened as a workspace"],
   [/(^|\/)\.(zed|idea)\//i, "the editor runs its tasks and applies its settings in this folder"],
   [/(^|\/)\.(claude|codex|cursor|gemini|windsurf|continue|aider[^/]*)(\/|$)|(^|\/)\.mcp\.json$/i, "it configures AI agent tools, which can run programs"],
   [

@@ -105,7 +105,7 @@ The tag starts `.github/workflows/release.yml`. Its `build` job checks that ever
 
 If the job keeps failing, upload by hand: download `stet-vscode-<version>.vsix` from the GitHub release (or the run's `release` artifact), then at [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) open the extension's **⋯** menu → **Update** and upload the file.
 
-**Open VSX** (VSCodium, Cursor and others): the workflow's `openvsx` job publishes there once the repository secret `OVSX_PAT` exists (Settings → Secrets and variables → Actions), a token from open-vsx.org; an expired token fails only that job.
+**Open VSX** (VSCodium, Cursor and others): the workflow's `openvsx` job publishes there once the repository secret `OVSX_PAT` exists (Settings → Secrets and variables → Actions), a token from open-vsx.org; an expired token fails only that job. Only the publish step gets the token. The publisher (`ovsx`) is installed from its own lock file in `.github/ovsx`, without install scripts; to update it, change the version there and run `npm install --package-lock-only --ignore-scripts` in that folder.
 
 **When a release fails:**
 - **A publishing job failed** (`github`, `marketplace` or `openvsx`; the `build` job passed): fix the cause outside the repository (a token, the publisher's policy, an outage), then **Re-run failed jobs**. It publishes the files of the first run; never rebuild them, since two builds of the same commit give `.vsix` files with different bytes (zip timestamps) and so different checksums.

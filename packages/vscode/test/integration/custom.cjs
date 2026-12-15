@@ -78,22 +78,22 @@ exports.run = async function run() {
           ).catch(() => preview.html || "");
         await vscode.commands.executeCommand("stet.preview", fx.items[0]);
         const page = await shown(fx.items[0]);
-        const [after, before] = [
-          /class="rendered after"[^>]*>([\s\S]*?)<\/div><h3>Before/.exec(page)?.[1] ?? "",
-          /class="rendered before"[^>]*>([\s\S]*?)<\/div>\s*<script/.exec(page)?.[1] ?? "",
-        ];
+        // The page gets the HTML as data; its script shows what is allowed of it (sanitize.ts).
+        const data = (h) => JSON.parse(/id="stet-pages">(.*?)<\/script>/s.exec(h)?.[1] ?? "null") ?? {};
+        const { after = "", before = "" } = data(page);
         check(
           "a word change shows rendered, marked, before and after",
           /\uE000every( change)?\uE001/.test(after) && /\uE000the( changes)?\uE001/.test(before) && /<a [^>]*href="#getting-started"/.test(after),
           JSON.stringify({ after: after.slice(0, 400), before: before.slice(0, 400) }),
         );
-        check("no marks in the HTML's tags", !/<[^>]*[\uE000\uE001][^>]*>/.test(page), page.slice(0, 600));
+        check("no marks in the HTML's tags", !/<[^>]*[\uE000\uE001][^>]*>/.test(after + before), page.slice(0, 600));
         await vscode.commands.executeCommand("stet.preview", fx.image);
         const img = await shown(fx.image);
         check(
           "a new image shows from the agent's workspace",
-          /<img[^>]+src="[^"]*vscode-resource[^"]*images\/panel\.svg"/.test(img),
-          (/<img[^>]*>/.exec(img) ?? [img.slice(0, 600)])[0],
+          /<img[^>]+src="[^"]*vscode-resource[^"]*images\/panel\.svg"/.test(data(img).after) &&
+            (data(img).images ?? []).some((i) => /vscode-resource.*images\/panel\.svg$/.test(i)),
+          (/<img[^>]*>/.exec(data(img).after ?? "") ?? [img.slice(0, 600)])[0],
         );
       },
     ]);

@@ -1,6 +1,6 @@
 /** Accepting: all or nothing, recovery after an interruption, checks before saving, and what needs confirming. */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { doctor } from "../src/doctor.js";
@@ -156,6 +156,31 @@ describe("files that take effect", () => {
       { confirmEffects: true },
     );
     expect(read(repo, ".latexmkrc")).toContain("pdflatex");
+  });
+});
+
+describe("VS Code workspace files (security audit 0d80bf7, P3)", () => {
+  it("take effect wherever they are, like .vscode/", () => {
+    for (const p of ["paper.code-workspace", "sub/Paper.CODE-WORKSPACE", ".code-workspace"]) expect(effectOf(p), p).toMatch(/VS Code runs its tasks/);
+    for (const p of ["paper.code-workspace.md", "code-workspace", "notes/my-code-workspace.tex"]) expect(effectOf(p), p).toBeNull();
+  });
+
+  it("are accepted only when confirmed: added, edited, renamed to another name", async () => {
+    const WS = (n: number) => `{\n  "folders": [{ "path": "." }],\n  "settings": { "editor.tabSize": ${n} }\n}\n`;
+    const { stet, repo } = await setup({ "main.tex": PAPER, "old.code-workspace": WS(2), "gone.code-workspace": WS(40) });
+    const { worktree: wt } = await stet.newAgent("a");
+    write(wt, "new.code-workspace", WS(3));
+    edit(wt, "old.code-workspace", "2", "8");
+    renameSync(join(wt, "gone.code-workspace"), join(wt, "gone.txt"));
+    const { items } = await stet.submit("a", { title: "t" });
+    expect(new Set(items.map((i) => i.file))).toEqual(new Set(["new.code-workspace", "old.code-workspace", "gone.txt"]));
+    for (const i of items) await expect(stet.accept([i.id]), i.file).rejects.toThrow(/VS Code runs its tasks.*--confirm/);
+    expect(existsSync(join(repo, "new.code-workspace"))).toBe(false);
+    await stet.accept(
+      items.map((i) => i.id),
+      { confirmEffects: true },
+    );
+    expect(read(repo, "old.code-workspace")).toBe(WS(8));
   });
 });
 

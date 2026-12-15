@@ -112,24 +112,35 @@ jobs:
       - name: Publish to the VS Code Marketplace
         run: npm exec -w stet-vscode -- vsce publish --oidc --skip-duplicate --packagePath "$GITHUB_WORKSPACE/release/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix"
 
-  # The same .vsix to Open VSX, once the OVSX_PAT secret exists. ovsx is pinned: it runs with the token.
+  # The same .vsix to Open VSX, once the OVSX_PAT secret exists. The publisher runs with the token,
+  # so it and all it depends on are pinned by a lock file of their own (.github/ovsx), their install
+  # scripts don't run, and only the publish step gets the token (security audit 0d80bf7, P3).
   openvsx:
     needs: [build, github]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      ENABLED: ${{ secrets.OVSX_PAT != '' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.ENABLED == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: env.ENABLED == 'true'
+        with:
+          node-version: 22
+      - name: Install the publisher
+        if: env.ENABLED == 'true'
+        run: npm ci --ignore-scripts --prefix .github/ovsx
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: env.OVSX_PAT != ''
+        if: env.ENABLED == 'true'
         with:
           name: release
           path: release
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: env.OVSX_PAT != ''
-        with:
-          node-version: 22
       - name: Publish to Open VSX
-        if: env.OVSX_PAT != ''
-        run: npx --yes ovsx@1.4.0 publish "release/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix" -p "$OVSX_PAT" --skip-duplicate
+        if: env.ENABLED == 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: .github/ovsx/node_modules/.bin/ovsx publish "release/out/stet-vscode-${GITHUB_REF_NAME#v}.vsix" --skip-duplicate

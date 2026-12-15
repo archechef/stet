@@ -1,0 +1,8 @@
+{
+  "name": "stet-open-vsx-publisher",
+  "private": true,
+  "description": "The publisher the release workflow's openvsx job installs, from this folder's lock file. Not part of Stet's own dependencies.",
+  "dependencies": {
+    "ovsx": "1.4.0"
+  }
+}

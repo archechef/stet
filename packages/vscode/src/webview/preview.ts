@@ -5,6 +5,7 @@
  */
 import { barKey, changeKey, documentNote, elsewhereNote, frameKey, markNote, pageAlt, pageTyped, syncedSpot, viewerKey } from "./keys.js";
 import { markChanges } from "./marks.js";
+import { showRendered } from "./sanitize.js";
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
 
@@ -53,6 +54,14 @@ interface DocumentPages {
   changes: { id: string; label: string; after: Spot | null; before: Spot | null; document?: string }[];
   start: string | null;
 }
+/** A Markdown change as VS Code's renderer made it: HTML that may be an agent's, shown sanitized. */
+interface RenderedPages {
+  mode: "rendered";
+  after: string;
+  before: string;
+  /** The images that may load: the project's. */
+  images: string[];
+}
 /** A page the extension rendered on request (`{ type: "page" }`). */
 interface PageMessage extends Picture {
   type: "page";
@@ -73,14 +82,18 @@ const allButton = byId("all-changes");
 if (allButton) allButton.onclick = () => vscode.postMessage({ type: "document" });
 const extrasButton = byId("extras");
 if (extrasButton) extrasButton.onclick = () => vscode.postMessage({ type: "extras" });
-const DATA = JSON.parse(byId("stet-pages")?.textContent || "null") as Pages | DocumentPages | null;
+const DATA = JSON.parse(byId("stet-pages")?.textContent || "null") as Pages | DocumentPages | RenderedPages | null;
 const PAGES = DATA && !("mode" in DATA) ? DATA : null;
 
-// A rendered change: its marks become highlights; its links don't navigate the panel away.
-for (const r of document.querySelectorAll(".rendered")) markChanges(r);
-document.addEventListener("click", (e) => {
-  if (e.target instanceof Element && e.target.closest(".rendered a")) e.preventDefault();
-});
+// A rendered change: put in once the controls above are bound, and what is allowed of it only
+// (`sanitize.ts`); then its marks become highlights.
+if (DATA && "mode" in DATA && DATA.mode === "rendered")
+  for (const side of ["after", "before"] as const) {
+    const to = byId(`rendered-${side}`);
+    if (!to) continue;
+    showRendered(DATA[side], to, DATA.images);
+    markChanges(to);
+  }
 
 // Zoom and position like a PDF viewer: each image stays in its frame, zoom enlarges it inside,
 // dragging moves it. Before and after share zoom and position, so they show the same spot. Both
@@ -221,7 +234,7 @@ for (const f of frames) {
 // The page viewer: one page of one version, the changed words marked, flip and turn pages.
 const frame = frames[0];
 if (PAGES && frame) viewer(PAGES, frame);
-if (DATA && "mode" in DATA && frame) documentViewer(DATA, frame);
+if (DATA && "mode" in DATA && DATA.mode === "document" && frame) documentViewer(DATA, frame);
 
 /**
  * The whole document: one page of one version, every change on it marked, the current one more

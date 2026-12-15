@@ -228,7 +228,13 @@ describe("the panel's whole document view", () => {
     q.recheck();
     await tick();
     expect(calls).toHaveLength(2);
-    fake.webviews[0]!.webview.receive!({ type: "retry" });
+    // Only where the page offers it: not while it builds, nor after a clean build.
+    const { webview } = fake.webviews[0]!;
+    webview.receive!({ type: "retry" });
+    calls[1]!.done({ ...READY, warning: { message: "Typst reported an error.", log: "error: x", count: 1 } });
+    await tick();
+    expect(calls).toHaveLength(2);
+    webview.receive!({ type: "retry" });
     await tick();
     expect(calls[2]!.opts).toEqual({ retry: true });
   });
