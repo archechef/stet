@@ -29,12 +29,11 @@ import {
   linkedUnit,
   type MoveInfo,
   moveOthers,
-  type NewEvent,
   type StetEvent,
 } from "./model.js";
 import type { DeliveredNote } from "./notes.js";
 import { pathExists, samePath } from "./paths.js";
-import { fileMode, inspect, prepare, readInside, replaceFile, type Target, UnsafePathError, writeInside } from "./safefs.js";
+import { fileMode, inspect, prepare, readInside, removeTemps, replaceFile, type Target, UnsafePathError, writeInside } from "./safefs.js";
 import { Agents } from "./service/agents.js";
 import { ReviewBase } from "./service/base.js";
 import { now } from "./service/common.js";
@@ -861,6 +860,7 @@ export class Stet {
   /** Finish (files all written) or undo (cut off while writing) an interrupted accept. */
   async recoverInterrupted(): Promise<void> {
     this.store.assertLocked("recovering an interrupted accept");
+    this.store.assertNotTogether("an interrupted accept recovered");
     let j: AcceptJournal;
     try {
       j = JSON.parse(await readFile(this.journalPath, "utf8"));
@@ -874,62 +874,62 @@ export class Stet {
       );
     }
     if (j.filesDone && j.undo) {
-      for (const r of j.items) {
-        const it = await this.store.getItem(r.id);
-        if (it?.status !== "accepted") continue;
-        await this.decisionOps.reopen(it, "accept undone (completed after an interruption)", "accepted");
-      }
+      await this.decisionOps.recordUndo(
+        j.items.map((r) => r.id),
+        "accept undone (completed after an interruption)",
+      );
     } else if (j.filesDone) {
       await this.recordAccept(j, "completed after an interruption");
-      return;
-    } else await this.rollbackFiles(j.files, []);
+    } else {
+      await this.rollbackFiles(j.files, []);
+      // The file being written then: a new one next to its place, left in the project.
+      for (const f of j.files) await removeTemps(this.mainPath, f.path).catch(() => undefined);
+    }
     await rm(this.journalPath, { force: true });
   }
 
   /**
    * The records of an accept whose files are written: its changes accepted, those it makes stale,
-   * their events (one batch, `Store.writeBatch`), and their groups; then its journal goes. What is
+   * their events, and their groups, in one step (`Store.together`); the caller then removes its journal. What is
    * done already is skipped, so finishing it after an interruption at any point records each
    * once: recovery had skipped changes already accepted, and the journal went before the stale
    * ones, leaving them pending and the agent without feedback (bug hunt v0.22.2).
    */
   async recordAccept(j: Pick<AcceptJournal, "items" | "stale">, note?: string): Promise<{ accepted: Item[]; stale: Item[] }> {
-    const write: Item[] = [];
-    const events: NewEvent[] = [];
-    const accepted: Item[] = [];
-    const stale: Item[] = [];
-    for (const r of j.items) {
-      const it = await this.store.getItem(r.id);
-      if (!it) continue;
-      if (isLive(it.status)) {
-        this.setStatus(it, "accepted", "user", note, { decision: r.decision, draft: it.draft });
-        delete it.acceptFailed;
-        delete it.draft;
-        it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null, ...(r.headBlob !== undefined ? { headBlob: r.headBlob } : {}) };
-        write.push(it);
-        events.push({
-          type: "accepted",
-          agent: it.agent,
-          items: [it.id],
-          data: { item: await this.describe(it), ...(r.edited ? { finalText: r.appliedText } : {}) },
-        });
+    return this.store.together(async () => {
+      const accepted: Item[] = [];
+      const stale: Item[] = [];
+      for (const r of j.items) {
+        const it = await this.store.getItem(r.id);
+        if (!it) continue;
+        if (isLive(it.status)) {
+          this.setStatus(it, "accepted", "user", note, { decision: r.decision, draft: it.draft });
+          delete it.acceptFailed;
+          delete it.draft;
+          it.resolution = { appliedText: r.appliedText, edited: r.edited, committed: null, ...(r.headBlob !== undefined ? { headBlob: r.headBlob } : {}) };
+          await this.store.putItem(it);
+          await this.store.appendEvent({
+            type: "accepted",
+            agent: it.agent,
+            items: [it.id],
+            data: { item: await this.describe(it), ...(r.edited ? { finalText: r.appliedText } : {}) },
+          });
+        }
+        accepted.push(it);
       }
-      accepted.push(it);
-    }
-    for (const s of j.stale ?? []) {
-      const it = await this.store.getItem(s.id);
-      if (!it) continue;
-      if (isLive(it.status)) {
-        this.setStatus(it, "stale", "stet", s.reason, { staleBy: s.staleBy });
-        write.push(it);
-        events.push({ type: "stale", agent: it.agent, items: [it.id], data: { item: await this.describe(it), reason: s.reason } });
+      for (const s of j.stale ?? []) {
+        const it = await this.store.getItem(s.id);
+        if (!it) continue;
+        if (isLive(it.status)) {
+          this.setStatus(it, "stale", "stet", s.reason, { staleBy: s.staleBy });
+          await this.store.putItem(it);
+          await this.store.appendEvent({ type: "stale", agent: it.agent, items: [it.id], data: { item: await this.describe(it), reason: s.reason } });
+        }
+        stale.push(it);
       }
-      stale.push(it);
-    }
-    if (write.length) await this.store.writeBatch({ items: write, events });
-    await this.groupOps.updateGroups([...accepted, ...stale]);
-    await rm(this.journalPath, { force: true });
-    return { accepted, stale };
+      await this.groupOps.updateGroups([...accepted, ...stale]);
+      return { accepted, stale };
+    });
   }
 
   setStatus(item: Item, status: ItemStatus, by: HistoryEntry["by"], note?: string, extra: Pick<HistoryEntry, "decision" | "staleBy" | "draft"> = {}) {

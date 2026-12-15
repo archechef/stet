@@ -1,5 +1,5 @@
 // Builds a Stet project with one agent and pending proposals, for the VS Code integration test.
-// Usage: node fixture.mjs <dir> [paper|proofs|latex-profile|markdown|typst] [<it-latex-profile.mjs>]   (prints the project as JSON)
+// Usage: node fixture.mjs <dir> [paper|proofs|latex-profile|markdown|typst|two-projects] [<it-latex-profile.mjs>]   (prints the project as JSON)
 // - paper: a LaTeX paper with three proposals (suite.cjs).
 // - proofs: a project in a language of an imported profile, with no LaTeX, Typst or Lean files (custom.cjs).
 // - latex-profile: a LaTeX paper whose .tex files an imported profile takes, with LaTeX's preview backend bundled in (custom.cjs);
@@ -8,6 +8,8 @@
 // - typst: a Typst paper with a chapter on its second page, for its PDF previews (custom.cjs). Its
 //   preview image is preview.typstImage's, or STET_IT_TYPST_IMAGE's. STET_IT_REQUIRE_TYPST_PREVIEW=1
 //   uses native tools on this fixture and fails if they cannot compile it.
+// - two-projects: two papers, Alpha and Beta, in one window, with the same file, agent and change ids
+//   (two-projects.cjs). `open` is the workspace file VS Code opens.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,6 +57,32 @@ export default {
   );
   const r = await stet.submit("claude-1", { title: "Tidy proofs" });
   console.log(JSON.stringify({ kind, repo, worktree: agent.worktree, items: r.items.map((i) => i.id), file: "main.prf", language: "proofs" }));
+  process.exit(0);
+}
+
+if (kind === "two-projects") {
+  const projects = [];
+  for (const name of ["Alpha", "Beta"]) {
+    const repo = newRepo(name.toLowerCase());
+    writeFileSync(
+      join(repo, "main.tex"),
+      "\\documentclass{article}\n\\begin{document}\nIn this work we study the problem of reviewing changes.\n\n" +
+        "We show that this approach is effective in practice.\n\nA closing remark, which no one changes.\n\\end{document}\n",
+    );
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "init");
+    const stet = await Stet.init(repo);
+    const agent = await stet.newAgent("claude-1", { kind: "claude-code" });
+    const f = join(agent.worktree, "main.tex");
+    // The second is long enough that Edit opens an editor, not the input box for short changes.
+    const long = "in real use, where papers have many authors, every change has to be read before it goes in, and two people rarely look at the same paragraph";
+    writeFileSync(f, readFileSync(f, "utf8").replace("the problem of", "the task of").replace("in practice", long));
+    const r = await stet.submit("claude-1", { title: "Wording" });
+    projects.push({ name, repo, worktree: agent.worktree, items: r.items.map((i) => i.id) });
+  }
+  const open = join(root, "papers.code-workspace");
+  writeFileSync(open, JSON.stringify({ folders: projects.map((p) => ({ name: p.name, path: p.repo })) }));
+  console.log(JSON.stringify({ kind, open, file: "main.tex", projects }));
   process.exit(0);
 }
 

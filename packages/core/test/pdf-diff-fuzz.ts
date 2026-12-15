@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { type Box, findWordsIn, type PdfWord, pageMarks, syncPoints, wordDiff } from "../src/preview/words.js";
+import { type Box, findWordsIn, type PdfWord, pageMarks, parseWords, syncPoints, wordDiff } from "../src/preview/words.js";
 import { dumpFuzzCase, fuzzRng } from "./fuzz-support.js";
 
 const PAGE_WIDTH = 600;
@@ -97,5 +97,115 @@ export function checkPdfSeed(seed: number): void {
   } catch (error) {
     const dump = dumpFuzzCase("pdf-diff", seed, { before, after, beforeContext, afterContext, index, old, replacement });
     throw new Error(`PDF seed ${seed}${dump ? ` (${dump})` : ""}`, { cause: error });
+  }
+}
+
+/** What pdftotext writes for words placed on pages: a line a block's words are read from. */
+function bbox(words: PdfWord[]): string {
+  const xml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const word = (w: PdfWord) => `<word xMin="${w.x0}" yMin="${w.y0}" xMax="${w.x1}" yMax="${w.y1}">${xml(w.text)}</word>`;
+  const pages = Array.from({ length: Math.max(...words.map((w) => w.page)) }, (_, k) => words.filter((w) => w.page === k + 1));
+  return pages.map((on) => `<page width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}"><block>${on.map(word).join("")}</block></page>`).join("\n");
+}
+
+/** A formula's letter with a sub- and a superscript stacked on it, drawn in either order. */
+const scripts = (at: PdfWord, base: string, sub: string, sup: string, subFirst: boolean): PdfWord[] => {
+  const small = (text: string, y0: number): PdfWord => ({ text, page: at.page, x0: at.x0 + 12, x1: at.x0 + 17, y0, y1: y0 + 7 });
+  const both = [small(sub, at.y0 + 8), small(sup, at.y0 - 2)];
+  return [{ ...at, text: base, x1: at.x0 + 10 }, ...(subFirst ? both : both.reverse())];
+};
+
+/**
+ * What typesetting does to the same words: a word hyphenated at a line's end, ligatures, scripts
+ * read in another order. None of it is a change; a comma, a script or one of several like phrases
+ * that does change is marked alone.
+ */
+export function checkPdfTypesettingSeed(seed: number): void {
+  const rng = fuzzRng(seed);
+  const long = rng.pick(["representation", "approximation", "measurements"]);
+  const ligature = rng.pick([
+    ["final", "ﬁnal"],
+    ["flow", "ﬂow"],
+    ["efficient", "eﬃcient"],
+  ]) as [string, string];
+  const [old, replacement] = rng.pick([
+    ["rapid", "reliable"],
+    ["rapid", "rapid,"],
+    ["rapid,", "rapid"],
+    ["(rapid)", "rapid"],
+  ]) as [string, string];
+  // The phrase again and again, but for the words right around it.
+  const twin = (k: number) => ["section", `number${"abcdef"[k]}`, "has", "the", "original", "estimate", "rapid", "still", "holding"];
+  const twins = [0, 1, 2, 3].map(twin);
+  const at = rng.int(twins.length + 1);
+  const planted = (edit: string) => ["here", "the", "original", "estimate", edit, "agrees", "with", "evidence"];
+  const tokens = (edit: string, fi: string) => [
+    ...twins.slice(0, at).flat(),
+    ...planted(edit),
+    ...twins.slice(at).flat(),
+    "a",
+    fi,
+    "word",
+    "where",
+    "MATHS",
+    "follows",
+    "from",
+    long,
+    "today",
+  ];
+  const typeset = (edit: string, fi: string, sub: string, columns: number, subFirst: boolean, hyphenate: boolean) => {
+    const placed = layout(tokens(edit, fi), columns, 6, 25);
+    const out = placed.flatMap((w, k) => {
+      if (w.text === "MATHS") return scripts(w, "x", sub, "2", subFirst);
+      // Cut at the end of its line: the rest starts the next one, before the words there.
+      const next = placed[k + 1];
+      if (w.text !== long || !hyphenate || !next || next.page !== w.page || next.y0 === w.y0) return [w];
+      return [
+        { ...w, text: `${long.slice(0, 6)}-` },
+        { ...w, text: long.slice(6), x0: 2, x1: 22, y0: next.y0, y1: next.y1 },
+      ];
+    });
+    return parseWords(bbox(out), 1);
+  };
+  const flip = rng.chance(0.5);
+  const columns = 4 + rng.int(5);
+  // A width at which the long word ends its line, so that it can be hyphenated there.
+  const index = tokens(old, ligature[0]).indexOf(long);
+  const ending = [4, 5, 6, 7, 8, 9].find((n) => (index + 1) % n === 0 && Math.floor(index / n) % 6 !== 5);
+  const before = typeset(old, ligature[0], "i", columns, flip, false);
+  const same = typeset(old, ligature[1], "i", ending ?? columns + 1, !flip, true);
+  const after = typeset(replacement, ligature[1], "i", ending ?? columns + 1, !flip, true);
+  try {
+    expect(
+      same.map((w) => w.text),
+      "a hyphenated word is read as one",
+    ).toContain(long);
+    expect(wordDiff(before, same), "typeset differently, the same text").toEqual({ inserted: [], removed: [] });
+
+    const { removed, inserted } = wordDiff(before, after);
+    const place = (words: PdfWord[]) => words.findIndex((w) => w.text === "here") + 4;
+    expect(removed, "the one phrase that changed").toEqual([before[place(before)]]);
+    expect(inserted, "the one phrase that changed").toEqual([after[place(after)]]);
+    for (const [words, edit] of [
+      [before, old],
+      [after, replacement],
+    ] as const) {
+      const target = words[place(words)]!;
+      const found = findWordsIn(words, ["the", "original", "estimate"], [edit.replace(/\W/g, "")], ["agrees", "with", "evidence"], target.page);
+      expect(found?.words, "found among the phrases like it").toEqual([target]);
+    }
+
+    const subscript = wordDiff(before, typeset(old, ligature[0], "j", columns, !flip, false));
+    expect(
+      subscript.removed.map((w) => w.text),
+      "only the subscript",
+    ).toEqual(["i"]);
+    expect(
+      subscript.inserted.map((w) => w.text),
+      "only the subscript",
+    ).toEqual(["j"]);
+  } catch (error) {
+    const dump = dumpFuzzCase("pdf-typesetting", seed, { before, same, after, old, replacement, ligature, long, columns, ending });
+    throw new Error(`PDF typesetting seed ${seed}${dump ? ` (${dump})` : ""}`, { cause: error });
   }
 }

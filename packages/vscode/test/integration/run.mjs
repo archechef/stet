@@ -27,7 +27,8 @@ function vscodeExe() {
 }
 
 const RUNTIMES = ["auto", "vscode"];
-const KINDS = ["proofs", "latex-profile", "markdown", "typst"];
+const KINDS = ["proofs", "latex-profile", "markdown", "typst", "two-projects"];
+const TITLES = { markdown: "Markdown project", typst: "Typst project", "two-projects": "two projects in one window" };
 const only = process.env.STET_IT_ONLY?.split(",")
   .map((s) => s.trim())
   .filter(Boolean);
@@ -47,11 +48,12 @@ for (const runtime of RUNTIMES) {
   console.log(`\n— stet.runtime = ${runtime}`);
   failedRuns += runOnce(runtime) ? 0 : 1;
 }
-// Projects in the language of an imported profile, and a Markdown project (custom.cjs).
+// Projects in the language of an imported profile, a Markdown and a Typst one (custom.cjs), and two
+// projects in one window (two-projects.cjs).
 for (const kind of KINDS) {
   if (only && !only.includes(kind)) continue;
-  console.log(`\n— ${kind === "markdown" ? "Markdown project" : kind === "typst" ? "Typst project" : `imported profile: ${kind}`}`);
-  failedRuns += runOnce("auto", kind, "custom.cjs") ? 0 : 1;
+  console.log(`\n— ${TITLES[kind] ?? `imported profile: ${kind}`}`);
+  failedRuns += runOnce("auto", kind, kind === "two-projects" ? "two-projects.cjs" : "custom.cjs") ? 0 : 1;
 }
 if (record && !failedRuns) {
   writeFileSync(expectedFile, `${JSON.stringify(expected, null, 2)}\n`);
@@ -76,7 +78,8 @@ function runOnce(runtime, kind = "paper", suite = "suite.cjs") {
       .trim()
       .split("\n")
       .pop();
-    const { repo } = JSON.parse(fixture);
+    // What VS Code opens: the project, or a workspace file with several.
+    const { repo, open = repo } = JSON.parse(fixture);
     const out = join(tmp, "results.json");
     // When started from another Electron app, this variable would make VS Code run as plain Node.
     const env = { ...process.env, STET_IT_OUT: out, STET_IT_FIXTURE: fixture, STET_IT_RUNTIME: runtime, STET_PROFILE_LIBRARY: library };
@@ -94,7 +97,7 @@ function runOnce(runtime, kind = "paper", suite = "suite.cjs") {
         "--new-window",
         `--extensionDevelopmentPath=${extDir}`,
         `--extensionTestsPath=${join(here, suite)}`,
-        repo,
+        open,
       ],
       { env, encoding: "utf8", timeout: 180_000 },
     );

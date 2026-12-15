@@ -4,8 +4,8 @@
  * elsewhere if `alias` is a link. Like git, Stet does not write beyond a link.
  */
 import { constants, type Stats } from "node:fs";
-import { chmod, lstat, mkdir, open, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
 import { isInside, samePath } from "./paths.js";
 
 export class UnsafePathError extends Error {}
@@ -126,6 +126,15 @@ export async function replaceFile(path: string, data: string | Buffer, mode?: nu
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;
+  }
+}
+
+/** Remove what a `replaceFile` of `rel` that was killed left next to it. */
+export async function removeTemps(root: string, rel: string): Promise<void> {
+  const path = (await inspect(root, rel)).path;
+  for (const name of await readdir(dirname(path))) {
+    if (name.startsWith(`${basename(path)}.stet-`) && /^\.stet-\d+-[a-z0-9]+\.tmp$/.test(name.slice(basename(path).length)))
+      await rm(join(dirname(path), name), { force: true });
   }
 }
 

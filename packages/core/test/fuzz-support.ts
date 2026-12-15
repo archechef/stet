@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
@@ -11,7 +12,12 @@ export function fuzzRng(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  return { next, int: (n: number) => Math.floor(next() * n), pick: <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)]! };
+  return {
+    next,
+    chance: (p: number) => next() < p,
+    int: (n: number) => Math.floor(next() * n),
+    pick: <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)]!,
+  };
 }
 
 const MAX_SEED = 0xffffffff;
@@ -42,4 +48,70 @@ export function dumpFuzzCase(scenario: string, seed: number, inputs: unknown): s
   const path = `${prefix}-${scenario}-${seed}-${randomUUID()}.json`;
   writeFileSync(path, `${JSON.stringify({ scenario, seed, inputs }, null, 2)}\n`);
   return path;
+}
+
+/** One operation of a run and what it left, for the dump of a failure. */
+export interface FuzzStep {
+  what: string;
+  result: unknown;
+}
+
+/** A run being recorded: what it started from, what it did, and the agent's edits left out of it. */
+export interface FuzzRun {
+  inputs: Record<string, unknown>;
+  steps: FuzzStep[];
+  /** Numbers of the agent's edits (from 1, in order) not made, and how many there were. */
+  skip: ReadonlySet<number>;
+  edits: number;
+}
+const running = new AsyncLocalStorage<FuzzRun>();
+export const fuzzRun = (): FuzzRun | undefined => running.getStore();
+
+/** `FUZZ_SKIP=2,3`: the edits a failure was found not to need (see `runFuzz`), left out of its replay. */
+export function fuzzSkip(env: NodeJS.ProcessEnv): Set<number> {
+  const list = (env.FUZZ_SKIP ?? "").split(",").filter(Boolean);
+  if (list.some((n) => !/^[1-9]\d*$/.test(n))) throw new Error(`FUZZ_SKIP must be edit numbers, as 2,3. Got ${JSON.stringify(env.FUZZ_SKIP)}.`);
+  return new Set(list.map(Number));
+}
+
+/**
+ * Run a scenario for `seed`. One that fails is run again with each of the agent's edits left out in
+ * turn, to find the few it takes: the failure, those edits, and (with FUZZ_DUMP) a file with the
+ * inputs, every operation and what it left. Null when it passes.
+ */
+export async function runFuzz(name: string, seed: number, scenario: (seed: number) => unknown, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const attempt = async (skip: ReadonlySet<number>) => {
+    const run: FuzzRun = { inputs: {}, steps: [], skip, edits: 0 };
+    const error = await running.run(run, async () => {
+      try {
+        return ((await scenario(seed)) as string | null | undefined) ?? null;
+      } catch (e) {
+        return e instanceof Error && e.cause instanceof Error ? `${e.message}: ${e.cause.message}` : String(e);
+      }
+    });
+    return error === null ? null : { error, run };
+  };
+  const first = await attempt(fuzzSkip(env));
+  if (!first) return null;
+  let least = first;
+  for (let again = true; again; ) {
+    again = false;
+    for (let n = 1; n <= first.run.edits; n++) {
+      if (least.run.skip.has(n)) continue;
+      const smaller = await attempt(new Set([...least.run.skip, n]));
+      if (!smaller) continue;
+      least = smaller;
+      again = true;
+    }
+  }
+  const skip = [...least.run.skip].sort((a, b) => a - b).join(",");
+  const dump = first.run.edits
+    ? dumpFuzzCase(name.replace(/\W+/g, "-").slice(0, 40), seed, { skip, error: least.error, ...least.run.inputs, steps: least.run.steps })
+    : undefined;
+  return [
+    `${name}, seed ${seed}: ${first.error}`,
+    ...(least !== first ? [`The same without edits ${skip}: ${least.error}`] : []),
+    ...(dump ? [`Inputs and operations: ${dump}`] : []),
+    `Replay: ${skip ? `FUZZ_SKIP=${skip} ` : ""}FUZZ_SEED=${seed} npm run test:perf -- packages/core/test/fuzz.perf.ts -t '${name}'`,
+  ].join("\n");
 }

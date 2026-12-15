@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { type Item, isLive, linkedRest } from "../src/model.js";
 import { Stet } from "../src/service.js";
-import { dumpFuzzCase, fuzzRng as rng } from "./fuzz-support.js";
+import { fuzzRun, fuzzRng as rng } from "./fuzz-support.js";
 import { git, read, setup, write } from "./helpers.js";
 
 const WORDS =
@@ -102,11 +102,22 @@ const renameLabel = (text: string, n: number) => text.replaceAll(`sec:s${n}}`, `
 /** An agent's version of the paper: 1–6 random edits, sometimes a label renamed. */
 function agentVersion(r: ReturnType<typeof rng>, secs: string[][], k: { n: number }, done: string[]): string {
   const edited = secs.map((ps) => [...ps]);
-  for (let e = 0; e < 1 + r.int(6); e++) done.push(mutate(r, edited, k));
+  const run = fuzzRun();
+  // Whether this edit is left out, to find the ones a failure needs (`runFuzz`): drawn all the same.
+  const skipped = () => !!run && run.skip.has(++run.edits);
+  for (let e = 0; e < 1 + r.int(6); e++) {
+    const before = edited.map((ps) => [...ps]);
+    const what = mutate(r, edited, k);
+    if (skipped()) edited.splice(0, edited.length, ...before);
+    else done.push(what);
+  }
   let text = render(edited);
   if (r.next() < 0.3) {
-    text = renameLabel(text, 1 + r.int(3));
-    done.push("rename label");
+    const renamed = renameLabel(text, 1 + r.int(3));
+    if (!skipped()) {
+      text = renamed;
+      done.push("rename label");
+    }
   }
   return text;
 }
@@ -130,6 +141,32 @@ const jj = (cwd: string, ...args: string[]) =>
     env: { ...process.env, JJ_USER: "Test User", JJ_EMAIL: "test@example.com" },
   });
 
+/** `stet`, noting each operation for the dump of a failure: what was asked, and the text, statuses and refusal it gave. */
+function recorded(stet: Stet, repo: string): Stet {
+  const run = fuzzRun();
+  if (!run || !process.env.FUZZ_DUMP) return stet;
+  const noted = new Set(["submit", "sync", "accept", "reject", "undo", "undoMany", "setDraft", "saveReview"]);
+  return new Proxy(stet, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (!noted.has(String(key))) return value.bind(target);
+      return async (...args: unknown[]) => {
+        let refused: string | undefined;
+        try {
+          return await value.apply(target, args);
+        } catch (e: any) {
+          refused = e.message;
+          throw e;
+        } finally {
+          const items = (await target.store.items()).map((i) => `${i.id} ${i.status}`);
+          run.steps.push({ what: `${String(key)} ${JSON.stringify(args)}`, result: { ...(refused ? { refused } : {}), items, text: read(repo, "main.tex") } });
+        }
+      };
+    },
+  });
+}
+
 export async function round(seed: number, opts: { jj?: boolean } = {}) {
   const r = rng(seed);
   const secs = paper(r);
@@ -143,8 +180,9 @@ export async function round(seed: number, opts: { jj?: boolean } = {}) {
   }
   const { worktree: wt } = await stet.newAgent("a");
   write(wt, "main.tex", agentText);
+  Object.assign(fuzzRun()?.inputs ?? {}, { original, agentText, edits: done });
+  stet = recorded(stet, repo);
   const sub = await stet.submit("a", { title: "fuzz" });
-  dumpFuzzCase(opts.jj ? "jj-round" : "latex-round", seed, { original, agentText, edits: done });
   return { stet, repo, wt, original, agentText, items: sub.items, done, r, secs };
 }
 
@@ -270,12 +308,28 @@ type Round = Awaited<ReturnType<typeof round>>;
 /** The ids decided together with `id`: it and what it is linked with. */
 const withLinked = async (stet: Round["stet"], id: string) => [id, ...linkedRest([id], await stet.lookup()).map((x: Item) => x.id)];
 
+const state = async ({ stet, repo }: Pick<Round, "stet" | "repo">) => ({ text: read(repo, "main.tex"), items: await stet.store.items() });
+
+/** A refused accept changes nothing: what it did change, or null. */
+function refusedCleanly(before: Awaited<ReturnType<typeof state>>, after: Awaited<ReturnType<typeof state>>): string | null {
+  if (before.text !== after.text) return `the paper changed ${firstDiff(after.text, before.text)}`;
+  const moved = after.items.filter((i, k) => i.status !== before.items[k]?.status);
+  return moved.length ? `${moved.map((i) => `${i.id} is ${i.status}`).join(", ")}` : null;
+}
+
+/** A paragraph none of `taken` is in or next to whose text isn't in the paper any more, or null. */
+function untouchedLost(before: string, after: string, taken: Item[]): string | null {
+  const old = before.split("\n");
+  const paragraphs = paragraphLines(old).map((i) => old[i]!);
+  return paragraphs.find((p) => !after.includes(p) && !taken.some((it) => touches(it, [p]))) ?? null;
+}
+
 /**
  * Accept `agent`'s pending changes one by one (each with what it is linked with), in random order;
  * `commit` decides each accept's commit. An error, or null.
  */
 async function acceptPending(
-  { stet, r }: Pick<Round, "stet" | "r">,
+  { stet, repo, r }: Pick<Round, "stet" | "repo" | "r">,
   order: string[],
   opts: { agent?: string; commit?: () => boolean; staleOk?: boolean } = {},
 ): Promise<string | null> {
@@ -285,16 +339,25 @@ async function acceptPending(
     const ids = await withLinked(stet, r.pick(live).id);
     const commit = opts.commit?.() ?? false;
     order.push(`${commit ? "c" : "a"}${ids.join("+")}`);
+    const before = await state({ stet, repo });
+    const taken = before.items.filter((i) => ids.includes(i.id));
     let res: Awaited<ReturnType<typeof stet.accept>>;
     try {
       res = await stet.accept(ids, { commit });
     } catch (e: any) {
       // Linked with a change that went stale: refused by design (reject, or override).
       if (!opts.staleOk || !/is linked with .*which went stale|are linked with .*which went stale/.test(e.message)) throw e;
+      const changed = refusedCleanly(before, await state({ stet, repo }));
+      if (changed) return `refusing ${ids[0]}: ${changed}`;
       order.push(`r${ids.join("+")}`);
       await stet.reject(ids, { mode: "all" });
       continue;
     }
+    const after = await state({ stet, repo });
+    const lost = untouchedLost(before.text, after.text, taken);
+    if (lost) return `accepting ${ids.join("+")} changed a paragraph it has nothing to do with: ${JSON.stringify(lost)}`;
+    if (after.items.some((i) => !ids.includes(i.id) && i.status === "accepted" && before.items.find((b) => b.id === i.id)!.status !== "accepted"))
+      return `accepting ${ids.join("+")} accepted other changes too`;
     if (res.stale.length && !opts.staleOk) return `accepting ${ids[0]} made ${res.stale.map((x) => x.id).join(", ")} stale`;
   }
   return "more than 500 accepts";
@@ -322,8 +385,10 @@ export const twoAgents: Scenario = async (seed) => {
   const original = render(secs);
   const done: string[] = [];
   const texts = [agentVersion(r, secs, { n: 0 }, done), agentVersion(r, secs, { n: 500 }, done)];
-  dumpFuzzCase("two-agents", seed, { original, agentTexts: texts, edits: done });
-  const { stet, repo } = await setup({ "main.tex": original });
+  Object.assign(fuzzRun()?.inputs ?? {}, { original, agentTexts: texts, edits: done });
+  const made = await setup({ "main.tex": original });
+  const repo = made.repo;
+  const stet = recorded(made.stet, repo);
   const subs = [];
   for (const [n, id] of ["a", "b"].entries()) {
     const { worktree } = await stet.newAgent(id);
@@ -341,7 +406,7 @@ export const twoAgents: Scenario = async (seed) => {
       await stet.accept(subs[0]!.items.map((i) => i.id));
       if (read(repo, "main.tex") !== texts[0]) return fail(seed, done, `first agent: text differs ${firstDiff(read(repo, "main.tex"), texts[0]!)}`, order);
     }
-    const err = await acceptPending({ stet, r }, order, { agent: "b", staleOk: true });
+    const err = await acceptPending({ stet, repo, r }, order, { agent: "b", staleOk: true });
     if (err) return fail(seed, done, err, order);
     const left = (await stet.store.items()).filter((i) => i.status !== "accepted" && i.status !== "stale" && i.status !== "rejected");
     if (left.length) return fail(seed, done, `left ${left.map((i) => `${i.id} ${i.status}`).join(", ")}`, order);
@@ -368,8 +433,10 @@ function reviewerEdit(r: ReturnType<typeof rng>, text: string, n: number): { tex
 
 /** Whether a change is in or next to one of these paragraphs (by its old text or its context). */
 const touches = (it: Item, paragraphs: string[]) =>
-  paragraphs.some((p) =>
-    [it.oldText.trim(), it.context.before.trimEnd().slice(-15), it.context.after.trimStart().slice(0, 15)].some((s) => s.length > 0 && p.includes(s)),
+  paragraphs.some(
+    (p) =>
+      it.oldText.includes(p) ||
+      [it.oldText.trim(), it.context.before.trimEnd().slice(-15), it.context.after.trimStart().slice(0, 15)].some((s) => s.length > 0 && p.includes(s)),
   );
 
 const REFUSED = /^\s+(\d+\.\d+): /gm;
@@ -433,9 +500,12 @@ export const movingBase: Scenario = async (seed) => {
       if (!live.length) break;
       const ids = await withLinked(stet, r.pick(live).id);
       order.push(`a${ids.join("+")}`);
+      const before = await state(rd);
       try {
         await stet.accept(ids);
       } catch (e: any) {
+        const changed = refusedCleanly(before, await state(rd));
+        if (changed) return fail(seed, done, `refusing ${ids[0]}: ${changed}`, order);
         // Linked with a change that went stale (the reviewer edited a paragraph the agent moved,
         // say: the move's deletion can't be located): refused by design, rejected then.
         if (/(is|are) linked with .*which went stale/.test(e.message)) {

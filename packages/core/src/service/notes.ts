@@ -23,7 +23,7 @@ export class Notes {
     where: { file: string; start?: number; end?: number; fromLine?: number; toLine?: number; text?: string },
     body: string,
   ): Promise<Note> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const agent = await this.stet.agentOps.requireAgent(agentId);
       if (agent.state !== "active") throw new StetError(`Agent ${agent.id} is archived.`);
       if (!body.trim()) throw new StetError("The note is empty.");
@@ -84,7 +84,7 @@ export class Notes {
 
   /** A reply in a note's thread: the reviewer's reaches the agent as feedback once the note was delivered. */
   async replyNote(id: string, text: string, author: "user" | "agent"): Promise<Note> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const n = await this.getNote(id);
       if (!text.trim()) throw new StetError("The reply is empty.");
       n.thread.push({ at: now(), author, text: text.trim() });
@@ -134,7 +134,7 @@ export class Notes {
   }
 
   async resolveNote(id: string): Promise<Note> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const n = await this.getNote(id);
       if (n.state === "resolved") return n;
       n.state = "resolved";
@@ -146,7 +146,7 @@ export class Notes {
 
   /** Open a resolved note again (from History): the agent is told, if it had it already. */
   async reopenNote(id: string): Promise<Note> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const n = await this.getNote(id);
       if (n.state === "open") return n;
       n.state = "open";

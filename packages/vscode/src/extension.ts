@@ -811,6 +811,7 @@ export interface TestApi {
   editor: EditorIntegration;
   preview: PreviewPanel;
   tree: ReviewTree;
+  threads: Threads;
 }
 
 export async function activate(ctx: vscode.ExtensionContext): Promise<TestApi> {
@@ -954,7 +955,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<TestApi> {
   reg("stet.showNote", (a) => ext.notes.showNote(a));
   await ext.view.updateHighlightContext();
   await ext.discover();
-  return { editor, preview: ext.preview, tree: ext.panel };
+  return { editor, preview: ext.preview, tree: ext.panel, threads };
 }
 
 export function deactivate(): void {}

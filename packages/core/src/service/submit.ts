@@ -6,7 +6,7 @@ import type { StetConfig } from "../config.js";
 import { StetError } from "../errors.js";
 import { autoGroups, type GroupDraft, type GroupHint, type HintUnit, type NoteHint, normalizeGroups, parseWhere, unitMatches } from "../grouping.js";
 import { archivedMessage } from "../instructions.js";
-import { type Agent, type Changeset, compareItemIds, type Group, type Item, isLive, itemId } from "../model.js";
+import { type Agent, type Changeset, compareItemIds, type Group, type Item, isLive, itemId, type NewEvent } from "../model.js";
 import { detectMoves, detectRewritten, separateMoved } from "../moves.js";
 import { SyncRefused } from "../notes.js";
 import { absorbLinked, type PartDraft } from "../parts.js";
@@ -634,20 +634,21 @@ export class Submission {
     for (const it of created) await rec.putItem(it);
     // The changes, their round, the agent's new tip and the event, in one step (bug hunt v0.22.1, P1).
     agent.lastTip = tip;
-    await rec.flush({
-      changesets: [changeset],
-      agents: [agent],
-      events: [{ type: "items_submitted", agent: agent.id, items: created.map((i) => i.id), data: { changeset: changeset.id } }],
-    });
+    const repeatEvents: NewEvent[] = [];
     for (const id of result.repeats) {
       const it = byId.get(id)!;
-      await this.stet.store.appendEvent({
+      repeatEvents.push({
         type: "repeat_rejected",
         agent: agent.id,
         items: [id],
         data: { item: await this.stet.describe(it), previous: it.history[it.history.length - 1]!.note },
       });
     }
+    await rec.flush({
+      changesets: [changeset],
+      agents: [agent],
+      events: [{ type: "items_submitted", agent: agent.id, items: created.map((i) => i.id), data: { changeset: changeset.id } }, ...repeatEvents],
+    });
 
     result.changeset = changeset;
     result.items = created;
@@ -712,51 +713,58 @@ export class Submission {
       }
       const stale: Item[] = [];
       const baseTexts = new Map<string, string>();
-      for (const item of made) {
-        await this.markStale(item, ALREADY_MADE, { againstRev: base });
-        stale.push(item);
-      }
-      // A change made from an older base over text accepted since: say which, as "the surrounding
-      // text changed" hid that the agent had rewritten its own accepted change (bug report 2026-11-30).
-      const accepted = res.failed.length ? (await this.stet.store.itemsReadOnly()).filter((i) => i.status === "accepted" && i.kind === "modify") : [];
-      for (const { item, reason } of res.failed) {
-        const over = accepted
-          .filter((a) => a.baseCommit === item.baseCommit && a.file === item.file && a.range.start <= item.range.end && item.range.start <= a.range.end)
-          .map((a) => a.id)
-          .sort(compareItemIds);
-        const why =
-          item.kind === "modify" && item.baseCommit !== base && over.length
-            ? `it changes text that ${over.join(", ")} changed, accepted after this change's base: sync, and propose it again against the current text`
-            : reason;
-        await this.markStale(item, why, { againstRev: base });
-        stale.push(item);
-      }
-      for (const { item, span } of res.applied) {
-        if (item.kind === "modify") {
-          if (!baseTexts.has(item.file)) baseTexts.set(item.file, (await this.stet.textAt(base, item.file))!.text);
-          const bt = baseTexts.get(item.file)!;
-          item.range = { ...span };
-          item.context = captureContext(bt, span.start, span.end);
+      // In one step: a sync stopped between a change and its event left the agent without feedback
+      // on it (testing audit cdb7007).
+      await this.stet.store.together(async () => {
+        for (const item of made) {
+          await this.markStale(item, ALREADY_MADE, { againstRev: base });
+          stale.push(item);
         }
-        item.baseCommit = base;
-      }
-      chainInsertions(
-        res.applied.map((a) => a.item),
-        compareItemIds,
-      );
-      for (const { item } of res.applied) await this.stet.store.putItem(item);
-      // Recorded first: a sync stopped after the checkout is finished from it (release readiness v1).
-      agent.syncing = { tip: commit, base };
-      await this.stet.store.putAgent(agent);
+        // A change made from an older base over text accepted since: say which, as "the surrounding
+        // text changed" hid that the agent had rewritten its own accepted change (bug report 2026-11-30).
+        const accepted = res.failed.length ? (await this.stet.store.itemsReadOnly()).filter((i) => i.status === "accepted" && i.kind === "modify") : [];
+        for (const { item, reason } of res.failed) {
+          const over = accepted
+            .filter((a) => a.baseCommit === item.baseCommit && a.file === item.file && a.range.start <= item.range.end && item.range.start <= a.range.end)
+            .map((a) => a.id)
+            .sort(compareItemIds);
+          const why =
+            item.kind === "modify" && item.baseCommit !== base && over.length
+              ? `it changes text that ${over.join(", ")} changed, accepted after this change's base: sync, and propose it again against the current text`
+              : reason;
+          await this.markStale(item, why, { againstRev: base });
+          stale.push(item);
+        }
+        for (const { item, span } of res.applied) {
+          if (item.kind === "modify") {
+            if (!baseTexts.has(item.file)) baseTexts.set(item.file, (await this.stet.textAt(base, item.file))!.text);
+            const bt = baseTexts.get(item.file)!;
+            item.range = { ...span };
+            item.context = captureContext(bt, span.start, span.end);
+          }
+          item.baseCommit = base;
+        }
+        chainInsertions(
+          res.applied.map((a) => a.item),
+          compareItemIds,
+        );
+        for (const { item } of res.applied) await this.stet.store.putItem(item);
+        // Recorded first: a sync stopped after the checkout is finished from it (release readiness v1).
+        agent.syncing = { tip: commit, base, stale: stale.map((s) => s.id) };
+        await this.stet.store.putAgent(agent);
+        await this.stet.groupOps.updateGroups(stale);
+      });
       await files.checkout(commit);
       agent.baseCommit = base;
       agent.lastTip = commit;
       agent.replayedAt = now();
       delete agent.syncing;
-      await this.stet.store.putAgent(agent);
+      await this.recordSynced(
+        agent,
+        base,
+        stale.map((s) => s.id),
+      );
       await this.stet.agentOps.refreshWorkspace(agent);
-      await this.stet.store.appendEvent({ type: "synced", agent: agentId, data: { base, stale: stale.map((s) => s.id) } });
-      await this.stet.groupOps.updateGroups(stale);
       const notes = await this.stet.noteOps.deliverNotes(agent);
       return { base, stale, kept: res.applied.length, notes };
     });
@@ -789,7 +797,15 @@ export class Submission {
       agent.replayedAt = now();
     }
     delete agent.syncing;
-    await this.stet.store.putAgent(agent);
+    if (done.state === "done") await this.recordSynced(agent, j.base, j.stale ?? []);
+    else await this.stet.store.putAgent(agent);
+  }
+
+  private recordSynced(agent: Agent, base: string, stale: string[]): Promise<void> {
+    return this.stet.store.together(async () => {
+      await this.stet.store.putAgent(agent);
+      await this.stet.store.appendEvent({ type: "synced", agent: agent.id, data: { base, stale } });
+    });
   }
 
   /** `staleBy`: the item whose accept made this one stale (undoing it makes this one pending again). */

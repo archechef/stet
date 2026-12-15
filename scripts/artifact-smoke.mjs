@@ -3,13 +3,16 @@
  * Test the release files themselves, not the development build (release readiness: test the
  * release artifacts). The release job runs this on the built files before anything is published.
  *
- *   node scripts/artifact-smoke.mjs --cli out/stet-X.Y.Z.mjs [--vsix out/stet-vscode-X.Y.Z.vsix --code <VS Code binary>]
+ *   node scripts/artifact-smoke.mjs --cli out/stet-X.Y.Z.mjs [--vsix out/stet-vscode-X.Y.Z.vsix --code <VS Code binary> [--typst]]
  *
  * The CLI, copied alone into an empty folder (it must run without node_modules), on a new project:
  * init → doctor → agent new → submit → accept → commit, each with its exit code and the
  * repository's state checked, and the agent's MCP server command (what an agent runs after an
  * update) refreshed and started. With --vsix: the extension installed into a throwaway profile,
- * listed with the version, activated in VS Code (under Xvfb on Linux CI), and its bundled CLI run.
+ * listed with the version, activated in VS Code (under Xvfb on Linux CI), and its bundled CLI run;
+ * then a small Typst project is reviewed in it: accept, undo, PDF preview (artifact-typst.cjs).
+ * `--typst` compiles that preview with the Typst and Poppler installed here, and fails if it can't;
+ * without it, the preview shows what the project can use here, or how to set it up.
  * `--code` is the VS Code binary of a Linux build (`VSCode-linux-x64/code`), with `bin/code` next to it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
@@ -18,9 +21,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const { values: opt } = parseArgs({ options: { cli: { type: "string" }, vsix: { type: "string" }, code: { type: "string" } } });
+const { values: opt } = parseArgs({ options: { cli: { type: "string" }, vsix: { type: "string" }, code: { type: "string" }, typst: { type: "boolean" } } });
 if (!opt.cli) {
-  console.error("usage: node scripts/artifact-smoke.mjs --cli <stet-X.Y.Z.mjs> [--vsix <file.vsix> --code <VS Code binary>]");
+  console.error("usage: node scripts/artifact-smoke.mjs --cli <stet-X.Y.Z.mjs> [--vsix <file.vsix> --code <VS Code binary> [--typst]]");
   process.exit(2);
 }
 const version = JSON.parse(readFileSync(resolve(import.meta.dirname, "../packages/cli/package.json"), "utf8")).version;
@@ -112,12 +115,12 @@ try {
     if (!opt.code) throw new Error("--vsix needs --code <VS Code binary>");
     const exts = join(tmp, "vscode-ext");
     const user = join(tmp, "vscode-user");
-    const run = (exe, args) => spawnSync(exe, [`--extensions-dir=${exts}`, `--user-data-dir=${user}`, ...args], { encoding: "utf8", timeout: 180_000 });
+    const run = (exe, args, env = process.env) =>
+      spawnSync(exe, [`--extensions-dir=${exts}`, `--user-data-dir=${user}`, ...args], { encoding: "utf8", timeout: 180_000, env });
     // Installing and listing go through the `code` script next to the binary (the binary itself
     // starts the editor); the test runs in the binary (the script can hand off to an open VS Code).
     const script = join(dirname(opt.code), "bin", "code");
     const cli = (...args) => run(script, args);
-    const code = (...args) => run(opt.code, args);
     const inst = cli("--install-extension", resolve(opt.vsix));
     check(inst.status === 0, "the .vsix installs into a throwaway profile", `${inst.stdout}${inst.stderr}`);
     const list = cli("--list-extensions", "--show-versions");
@@ -157,20 +160,57 @@ exports.run = async () => {
   fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ found: !!ext, active: !!ext?.isActive, version: ext?.packageJSON.version, error, commands: cmds.length }));
 };\n`,
     );
-    const act = code(
-      "--disable-workspace-trust",
-      "--skip-welcome",
-      "--new-window",
-      `--extensionDevelopmentPath=${probe}`,
-      `--extensionTestsPath=${join(probe, "run.cjs")}`,
-      repo,
-    );
+    // `suite` run in VS Code on `folder`, with the installed extension.
+    const inCode = (suite, folder, vars = {}) => {
+      const env = { ...process.env, ...vars };
+      // When started from another Electron app, this variable would make VS Code run as plain Node.
+      delete env.ELECTRON_RUN_AS_NODE;
+      const flags = ["--disable-workspace-trust", "--skip-welcome", "--new-window"];
+      return run(opt.code, [...flags, `--extensionDevelopmentPath=${probe}`, `--extensionTestsPath=${suite}`, folder], env);
+    };
+    const act = inCode(join(probe, "run.cjs"), repo);
     const res = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
     check(
       !!res && res.found && res.active && !res.error && res.version === version && res.commands > 0,
       `the installed extension activates in VS Code (${res ? `${res.commands} commands` : "no result"})`,
       res ? JSON.stringify(res) : `${act.stdout}${act.stderr}${act.error ?? ""}`,
     );
+
+    // A small Typst project, reviewed with the installed extension (testing audit cdb7007).
+    const typ = join(tmp, "typst-paper");
+    mkdirSync(typ);
+    git(typ, "init", "-q", "-b", "main");
+    git(typ, "config", "user.name", "Smoke");
+    git(typ, "config", "user.email", "smoke@example.com");
+    const body =
+      "#set page(width: 300pt, height: 300pt)\n= Introduction\nWe study reviewing.\n\n#pagebreak()\n= Results\nThis approach is effective in practice.\n";
+    writeFileSync(join(typ, "main.typ"), body);
+    git(typ, "add", "-A");
+    git(typ, "commit", "-qm", "init");
+    ran("stet init (Typst)", stet(typ, "init"));
+    if (opt.typst) {
+      // The tools installed here, on this test's own document.
+      const file = join(typ, ".git", "stet", "config.json");
+      const cfg = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...cfg, preview: { ...cfg.preview, isolation: "process" } }, null, 2));
+    }
+    const can = stet(typ, "--json", "preview", "status");
+    const compiles = can.json().status === "ready";
+    if (opt.typst) check(compiles, "Typst previews can compile here (--typst)", can.out);
+    ran("stet agent new a (Typst)", stet(typ, "agent", "new", "a"));
+    const agent = stet(typ, "--json", "agent", "list").json();
+    const work = (Array.isArray(agent) ? agent : agent.agents).find((x) => x.id === "a").worktree;
+    writeFileSync(join(work, "main.typ"), body.replace("in practice", "in real use"));
+    const s = stet(work, "--json", "submit", "-t", "Wording");
+    if (ran("stet submit (Typst)", s)) {
+      const done = join(tmp, "typst.json");
+      const item = s.json().items[0];
+      const r = inCode(resolve(import.meta.dirname, "artifact-typst.cjs"), typ, {
+        STET_SMOKE_TYPST: JSON.stringify({ repo: typ, id: item.id ?? item, file: "main.typ", out: done, compiles }),
+      });
+      if (check(existsSync(done), "the Typst project is reviewed in VS Code", `${r.stdout}${r.stderr}${r.error ?? ""}`))
+        for (const c of JSON.parse(readFileSync(done, "utf8"))) check(c.ok, `installed extension: ${c.what}`, c.detail);
+    }
   }
 } catch (e) {
   check(false, "the smoke test ran to the end", e.stack ?? e);

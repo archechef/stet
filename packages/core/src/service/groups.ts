@@ -186,7 +186,7 @@ export class GroupOps {
   ): Promise<{ group: Group | null; merged: Item | null; warnings: string[] }> {
     const { parts, reason } = more;
     let rationale = more.rationale;
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       if (parts?.length && kind !== "linked") throw new StetError("Only linked groups have parts.");
       const partList = (parts ?? []).map((p) => ({ title: p.title, items: p.items.map((i) => i.toUpperCase()) }));
       for (const p of partList) for (const i of p.items) if (!ids.some((x) => x.toUpperCase() === i)) ids = [...ids, i];
@@ -316,7 +316,7 @@ export class GroupOps {
   }
 
   async ungroup(groupId: string, agentId?: string): Promise<void> {
-    await this.stet.store.withLock(async () => {
+    await this.stet.store.step(async () => {
       const g = await this.stet.store.getGroup(groupId.toUpperCase());
       if (!g) throw notFound(`Unknown group '${groupId}'.`);
       if (agentId && g.agent !== agentId) throw new StetError(`${g.id} belongs to ${g.agent}.`);

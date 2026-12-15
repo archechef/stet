@@ -176,51 +176,53 @@ export class ReviewBase {
       const reach = new Map<string, boolean>();
       const changed: Item[] = [];
       const working = this.stet.workingView();
-      for (const it of await this.stet.store.items()) {
-        if (!isAccepted(it) || !it.resolution.committed) continue;
-        const c = it.resolution.committed;
-        // With Jujutsu, a commit the working copy only moved away from (to another stack, or back
-        // to the bookmark) is still there: switching back finds it. Only an abandoned or rewritten
-        // one is gone (release readiness follow-up).
-        // A failed jj query keeps the decision as it is, and the check runs again next time.
-        if (!reach.has(c))
-          reach.set(
-            c,
-            (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null ||
-              (await this.stet.jjKeeps(c).catch(() => {
-                unsure = true;
-                return true;
-              })),
-          );
-        if (reach.get(c)) continue;
-        // Rewritten by jj (a reworded description, a rebase): the new commit is recorded where
-        // it still holds the change; clearing it let Undo take the change out of a committed,
-        // clean file (bug hunt v0.22.1, P1).
-        const successor = await this.rewrittenHolding(it, c, head);
-        if (successor) {
-          it.resolution.committed = successor;
-          await this.stet.store.putItem(it);
+      await this.stet.store.together(async () => {
+        for (const it of await this.stet.store.items()) {
+          if (!isAccepted(it) || !it.resolution.committed) continue;
+          const c = it.resolution.committed;
+          // With Jujutsu, a commit the working copy only moved away from (to another stack, or back
+          // to the bookmark) is still there: switching back finds it. Only an abandoned or rewritten
+          // one is gone (release readiness follow-up).
+          // A failed jj query keeps the decision as it is, and the check runs again next time.
+          if (!reach.has(c))
+            reach.set(
+              c,
+              (await this.stet.repo.tryRun(["merge-base", "--is-ancestor", c, head])) !== null ||
+                (await this.stet.jjKeeps(c).catch(() => {
+                  unsure = true;
+                  return true;
+                })),
+            );
+          if (reach.get(c)) continue;
+          // Rewritten by jj (a reworded description, a rebase): the new commit is recorded where
+          // it still holds the change; clearing it let Undo take the change out of a committed,
+          // clean file (bug hunt v0.22.1, P1).
+          const successor = await this.rewrittenHolding(it, c, head);
+          if (successor) {
+            it.resolution.committed = successor;
+            await this.stet.store.putItem(it);
+            changed.push(it);
+            continue;
+          }
+          const f = it.kind === "modify" ? await working.read(it.file).catch(() => null) : null;
+          const kept =
+            it.kind === "modify" ? !!f && this.holdsApplied(it, f.text) : (await this.stet.wholeFileState(it, working).catch(() => "other")) === "done";
+          if (kept) {
+            it.resolution.committed = null;
+            delete it.resolution.committedWithEdits;
+            it.resolution.headBlob = await this.stet.repo.blobId(head, it.file);
+            await this.stet.store.putItem(it);
+          } else {
+            await this.stet.decisionOps.reopen(
+              it,
+              `its commit ${c.slice(0, 8)} is no longer on ${cfg.mainBranch} (git reset?), and your file doesn't have it`,
+              "accepted",
+            );
+          }
           changed.push(it);
-          continue;
         }
-        const f = it.kind === "modify" ? await working.read(it.file).catch(() => null) : null;
-        const kept =
-          it.kind === "modify" ? !!f && this.holdsApplied(it, f.text) : (await this.stet.wholeFileState(it, working).catch(() => "other")) === "done";
-        if (kept) {
-          it.resolution.committed = null;
-          delete it.resolution.committedWithEdits;
-          it.resolution.headBlob = await this.stet.repo.blobId(head, it.file);
-          await this.stet.store.putItem(it);
-        } else {
-          await this.stet.decisionOps.reopen(
-            it,
-            `its commit ${c.slice(0, 8)} is no longer on ${cfg.mainBranch} (git reset?), and your file doesn't have it`,
-            "accepted",
-          );
-        }
-        changed.push(it);
-      }
-      if (changed.length) await this.stet.groupOps.updateGroups(changed);
+        if (changed.length) await this.stet.groupOps.updateGroups(changed);
+      });
     }
     if (unsure) return;
     const s = await this.stet.store.state();

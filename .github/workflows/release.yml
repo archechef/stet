@@ -44,7 +44,8 @@ jobs:
           node scripts/release.mjs notes "$VERSION" > notes.md
       # The files to be published, tested themselves (not the development build): the CLI alone on
       # a new project (init → doctor → submit → accept → commit, the agent's MCP server), and the
-      # .vsix installed into a throwaway profile of a pinned VS Code and activated there.
+      # .vsix installed into a throwaway profile of a pinned VS Code, activated there, and used on a
+      # small Typst project (accept, undo, PDF preview).
       - name: Install VS Code (checksum-checked)
         env:
           VSCODE_VERSION: 1.149.0
@@ -55,8 +56,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      # For the PDF preview of the Typst project below; the same Typst as in ci.yml.
+      - name: Install Typst (checksum-checked) and Poppler
+        env:
+          TYPST_VERSION: 0.15.1
+          TYPST_SHA256: a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
+        run: |
+          command -v pdftoppm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils)
+          archive="typst-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/typst.tar.xz" "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/${archive}.tar.xz"
+          echo "$TYPST_SHA256  $RUNNER_TEMP/typst.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/typst.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
       - name: Test the release files
-        run: xvfb-run -a node scripts/artifact-smoke.mjs --cli "out/stet-$VERSION.mjs" --vsix "out/stet-vscode-$VERSION.vsix" --code "$RUNNER_TEMP/VSCode-linux-x64/code"
+        run: xvfb-run -a node scripts/artifact-smoke.mjs --cli "out/stet-$VERSION.mjs" --vsix "out/stet-vscode-$VERSION.vsix" --code "$RUNNER_TEMP/VSCode-linux-x64/code" --typst
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release

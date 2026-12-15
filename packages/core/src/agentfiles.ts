@@ -51,7 +51,13 @@ export class AgentFiles {
       );
     }
     const config = [...untrustedWorktreeConfig(join(commonDir, "stet", "config.json")), ...(await filterOverrides(main))];
-    return new AgentFiles(main, commonDir, agent, gitDir, config);
+    const files = new AgentFiles(main, commonDir, agent, gitDir, config);
+    // A submit stopped between moving the branch and giving the workspace its index: what it had
+    // submitted read as staged versions of the agent's, and every submit and sync was refused
+    // (testing audit cdb7007).
+    const tip = await main.revParse(files.branchRef);
+    if (tip && agent.lastTip && tip !== agent.lastTip) await files.republishStaleIndex(agent.lastTip, tip);
+    return files;
   }
 
   /**

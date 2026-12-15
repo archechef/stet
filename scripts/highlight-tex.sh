@@ -4,6 +4,7 @@
 # (both Debian bookworm). Nothing is installed or downloaded: both images must be there already.
 #
 #   scripts/highlight-tex.sh                          # the corpus, compiled for real
+#   STET_TEX_IMAGE=localhost/stet-preview-typst:1 scripts/highlight-tex.sh   # the Typst cases instead
 #   STET_HIGHLIGHT_RECORD=1 scripts/highlight-tex.sh  # and record its page words anew
 #
 # Run it from the repository, after `npm run build` and `npm ci` in the dev container (it uses the

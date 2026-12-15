@@ -20,7 +20,7 @@ export interface Agent {
    * out there. A sync that stopped after the checkout is finished from it at the next sync or
    * submit; the replay commit was taken for an unsubmitted commit of the agent's.
    */
-  syncing?: { tip: string; base: string };
+  syncing?: { tip: string; base: string; stale?: string[] };
   feedbackCursor: number;
   createdAt: string;
   state: "active" | "archived";

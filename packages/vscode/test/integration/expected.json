@@ -255,5 +255,39 @@
       "the whole document's preview has every change on its page, marked",
       "without its image, the preview says how to set it up"
     ]
+  },
+  "two-projects": {
+    "steps": [
+      "both projects open",
+      "accept in a diff, and undo",
+      "wording saved here, decided with the CLI, undone from History",
+      "notes across the editor and the CLI",
+      "Share my edits, for one project"
+    ],
+    "checks": [
+      "the panel lists both projects by name",
+      "both have the same change ids",
+      "the diff's tab names its project",
+      "Accept in Beta's diff accepts Beta's change, with the same one of Alpha selected in the panel",
+      "Alpha is as it was after the accept",
+      "Undo names the change and its project",
+      "Undo takes it out of Beta's file",
+      "Alpha is as it was after the undo",
+      "saving keeps the wording in Beta only",
+      "the CLI accepts the change with that wording",
+      "Alpha's History has no such change",
+      "Undo from History brings the change back with the saved wording, and the file as it was",
+      "Alpha is as it was all along",
+      "each project's N1 has a thread of its own, named after its project",
+      "the agent's reply from the CLI shows in Beta's thread",
+      "Alpha's N1 has neither the delivery nor the reply",
+      "a reply in the editor is in the CLI's notes",
+      "a note resolved in the editor is closed for the CLI",
+      "its thread leaves the editor; Alpha's N1 stays open",
+      "reopened from History, it is open for the CLI and has its thread and conversation back",
+      "resolved with the CLI, its thread leaves the editor",
+      "Alpha is as it was through Beta's whole conversation",
+      "Share my edits set for Beta's folder changes Beta's project only"
+    ]
   }
 }

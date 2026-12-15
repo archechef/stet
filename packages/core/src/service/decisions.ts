@@ -486,6 +486,7 @@ export class Decisions {
       await this.stet.writeWorking(res.changes, done, { modes: await this.stet.renameModes(res.applied.map((a) => a.item)), stale: madeStale });
       // Recorded from the journal, as an interrupted accept is finished: once, wherever it stops.
       const recorded = await this.stet.recordAccept({ items: done, stale: madeStale });
+      await rm(this.stet.journalPath, { force: true });
 
       let committed: string | null = null;
       if (wantCommit) {
@@ -675,30 +676,32 @@ export class Decisions {
       }
       const toReject = opts.mode === "all" ? [...items, ...rest] : items;
       const decision = randomUUID();
-      for (const it of toReject) {
-        this.stet.setStatus(it, "rejected", "user", opts.reason, { decision, draft: it.draft });
-        delete it.draft;
-        if (opts.reason) it.thread.push({ at: now(), author: "user", text: `Rejected: ${opts.reason}` });
-        await this.stet.store.putItem(it);
-        await this.stet.store.appendEvent({
-          type: "rejected",
-          agent: it.agent,
-          items: [it.id],
-          data: {
-            item: await this.stet.describe(it),
-            ...(opts.reason ? { reason: opts.reason } : {}),
-            ...(it.acceptFailed ? { acceptFailed: it.acceptFailed.reason } : {}),
-          },
-        });
-      }
-      if (opts.mode === "revise-rest") {
-        for (const r of rest) {
-          const text = `Linked item ${items.map((i) => i.id).join(", ")} was rejected${opts.reason ? `: ${opts.reason}` : ""}. Please revise.`;
-          await this.requestRevisionLocked(r, text, decision);
+      return this.stet.store.together(async () => {
+        for (const it of toReject) {
+          this.stet.setStatus(it, "rejected", "user", opts.reason, { decision, draft: it.draft });
+          delete it.draft;
+          if (opts.reason) it.thread.push({ at: now(), author: "user", text: `Rejected: ${opts.reason}` });
+          await this.stet.store.putItem(it);
+          await this.stet.store.appendEvent({
+            type: "rejected",
+            agent: it.agent,
+            items: [it.id],
+            data: {
+              item: await this.stet.describe(it),
+              ...(opts.reason ? { reason: opts.reason } : {}),
+              ...(it.acceptFailed ? { acceptFailed: it.acceptFailed.reason } : {}),
+            },
+          });
         }
-      }
-      await this.stet.groupOps.updateGroups([...toReject, ...rest]);
-      return toReject;
+        if (opts.mode === "revise-rest") {
+          for (const r of rest) {
+            const text = `Linked item ${items.map((i) => i.id).join(", ")} was rejected${opts.reason ? `: ${opts.reason}` : ""}. Please revise.`;
+            await this.requestRevisionLocked(r, text, decision);
+          }
+        }
+        await this.stet.groupOps.updateGroups([...toReject, ...rest]);
+        return toReject;
+      });
     });
   }
 
@@ -752,20 +755,25 @@ export class Decisions {
       const accepted = items.filter((i) => i.status === "accepted");
       const units = new Map<string, Accepted>();
       for (const item of accepted) if (!units.has(item.id)) for (const it of (await this.decidedWith(item)).filter(isAccepted)) units.set(it.id, it);
-      const result = units.size ? await this.undoAccepted([...units.values()]) : { reopened: [], restored: [] };
-      for (const item of items.filter((i) => i.status === "needs_revision")) {
-        // A revision request the agent hasn't answered yet (an answer supersedes the change):
-        // taken back, the change is pending again, and the agent is told.
-        await this.reopen(item, "revision request taken back", "needs_revision");
-        reopened.set(item.id, item);
-      }
-      for (const { unit, revised } of rejected) {
-        for (const it of unit) if (it.status === "rejected") await this.reopen(it, "rejection undone", "rejected");
-        for (const it of revised) if (it.status === "needs_revision") await this.reopen(it, "rejection of a linked change undone", "needs_revision");
-        for (const it of [...unit, ...revised]) reopened.set(it.id, it);
-      }
-      if (reopened.size) await this.stet.groupOps.updateGroups([...reopened.values()]);
-      return { reopened: [...reopened.values(), ...result.reopened], restored: result.restored };
+      if (units.size) await this.takeOut([...units.values()]);
+      const done = await this.stet.store.together(async () => {
+        const result = await this.recordUndo([...units.keys()], "accept undone");
+        for (const item of items.filter((i) => i.status === "needs_revision")) {
+          // A revision request the agent hasn't answered yet (an answer supersedes the change):
+          // taken back, the change is pending again, and the agent is told.
+          await this.reopen(item, "revision request taken back", "needs_revision");
+          reopened.set(item.id, item);
+        }
+        for (const { unit, revised } of rejected) {
+          for (const it of unit) if (it.status === "rejected") await this.reopen(it, "rejection undone", "rejected");
+          for (const it of revised) if (it.status === "needs_revision") await this.reopen(it, "rejection of a linked change undone", "needs_revision");
+          for (const it of [...unit, ...revised]) reopened.set(it.id, it);
+        }
+        if (reopened.size) await this.stet.groupOps.updateGroups([...reopened.values()]);
+        return { reopened: [...reopened.values(), ...result.reopened], restored: result.restored };
+      });
+      if (units.size) await rm(this.stet.journalPath, { force: true });
+      return done;
     });
   }
 
@@ -783,8 +791,11 @@ export class Decisions {
     return [...files];
   }
 
-  /** Take accepted changes (whole units, see `decidedWith`) out of the working copy. */
-  private async undoAccepted(unit: Accepted[]): Promise<UndoResult> {
+  /**
+   * Take accepted changes (whole units, see `decidedWith`) out of the working copy, leaving the
+   * journal: `recordUndo` next, then it goes.
+   */
+  private async takeOut(unit: Accepted[]): Promise<void> {
     this.stet.store.assertLocked("undoing an accept");
     const committed = unit.find((i) => i.resolution.committed);
     if (committed?.resolution.committed) {
@@ -850,25 +861,36 @@ export class Decisions {
       unit.map((i) => ({ id: i.id, appliedText: "", edited: false })),
       { undo: true, modes: await this.stet.renameModes(inverse) },
     );
-    for (const it of unit) await this.reopen(it, "accept undone", "accepted");
-    await rm(this.stet.journalPath, { force: true });
+  }
 
-    // Items the accept made stale are pending again, unless another accepted item they
-    // overlapped still stands.
-    const ids = new Set(unit.map((i) => i.id));
-    const all = await this.stet.store.items();
-    const status = new Map(all.map((i) => [i.id, i.status]));
-    const restored: Item[] = [];
-    for (const it of all) {
-      const last = it.history[it.history.length - 1];
-      const by = last?.staleBy?.split(",") ?? [];
-      if (it.status !== "stale" || !by.some((b) => ids.has(b))) continue;
-      if (by.some((b) => !ids.has(b) && status.get(b) === "accepted")) continue;
-      await this.reopen(it, `the accept of ${by.filter((b) => ids.has(b)).join(", ")} was undone`, "stale");
-      restored.push(it);
-    }
-    await this.stet.groupOps.updateGroups([...unit, ...restored]);
-    return { reopened: unit, restored };
+  /**
+   * The records of an undone accept whose files are written (`takeOut`), also one that was cut off
+   * there: its changes pending again, those it had made stale too, and their groups. Nothing for
+   * changes it was recorded for already.
+   */
+  async recordUndo(undone: string[], note: string): Promise<UndoResult> {
+    return this.stet.store.together(async () => {
+      const unit = (await Promise.all(undone.map((id) => this.stet.store.getItem(id)))).filter((i): i is Item => i?.status === "accepted");
+      if (!unit.length) return { reopened: [], restored: [] };
+      for (const it of unit) await this.reopen(it, note, "accepted");
+
+      // Items the accept made stale are pending again, unless another accepted item they
+      // overlapped still stands.
+      const ids = new Set(unit.map((i) => i.id));
+      const all = await this.stet.store.items();
+      const status = new Map(all.map((i) => [i.id, i.status]));
+      const restored: Item[] = [];
+      for (const it of all) {
+        const last = it.history[it.history.length - 1];
+        const by = last?.staleBy?.split(",") ?? [];
+        if (it.status !== "stale" || !by.some((b) => ids.has(b))) continue;
+        if (by.some((b) => !ids.has(b) && status.get(b) === "accepted")) continue;
+        await this.reopen(it, `the accept of ${by.filter((b) => ids.has(b)).join(", ")} was undone`, "stale");
+        restored.push(it);
+      }
+      await this.stet.groupOps.updateGroups([...unit, ...restored]);
+      return { reopened: unit, restored };
+    });
   }
 
   /**
@@ -963,7 +985,7 @@ export class Decisions {
   }
 
   async requestRevision(id: string, text: string): Promise<Item> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const [it] = await this.stet.requireItems([id]);
       requirePending(it!);
       // A decision of its own, so that Undo can tell it from a later one.
@@ -973,7 +995,7 @@ export class Decisions {
   }
 
   async comment(id: string, text: string, author: "user" | "agent" = "user"): Promise<Item> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const [it] = await this.stet.requireItems([id]);
       it!.thread.push({ at: now(), author, text });
       await this.stet.store.putItem(it!);
@@ -988,7 +1010,7 @@ export class Decisions {
   }
 
   async withdraw(agentId: string, ids: string[], reason?: string): Promise<Item[]> {
-    return this.stet.store.withLock(async () => {
+    return this.stet.store.step(async () => {
       const items = await this.stet.requireItems(ids);
       for (const it of items) {
         if (it.agent !== agentId) throw new StetError(`${it.id} belongs to ${it.agent}.`);

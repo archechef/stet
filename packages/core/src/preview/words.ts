@@ -178,13 +178,17 @@ export function findWordsIn(words: PdfWord[], before: string[], target: string[]
   // more words than the source shows ("UB(x)|" is "ubx"), in the change and in its context (a long
   // rewritten paragraph was found by its end only).
   const span = seq.length + target.length - t.length + Math.max(12, Math.ceil((before.length + target.length + after.length) * 0.75));
-  let best: { score: number; pairs: [number, number][]; at: number } | null = null;
+  let best: { score: number; pairs: [number, number][]; at: number; extent: number } | null = null;
   for (let s = 0; s < pdf.length; s++) {
     if (!seq.slice(0, 4).includes(pdf[s]!) && !t.includes(pdf[s]!)) continue; // windows start at a likely word
-    const pairs = lcs(seq, pdf.slice(s, s + span)).map(([i, j]) => [i, at[j + s]!] as [number, number]);
+    const matched = lcs(seq, pdf.slice(s, s + span));
+    const pairs = matched.map(([i, j]) => [i, at[j + s]!] as [number, number]);
+    // Of equal matches the closest together: a stretch from an earlier phrase like this one up to
+    // the words after the change matched as many, and marked the earlier one (testing audit cdb7007).
+    const extent = matched.length ? matched.at(-1)![1] - matched[0]![1] : 0;
     // Matched words, a little less when far from SyncTeX's page.
     const score = pairs.length - (hint !== undefined && words[at[s]!]!.page !== hint ? 0.5 : 0);
-    if (!best || score > best.score) best = { score, pairs, at: s };
+    if (!best || score > best.score || (score === best.score && extent < best.extent)) best = { score, pairs, at: s, extent };
   }
   if (!best || best.pairs.length < Math.max(2, Math.ceil(seq.length * 0.5))) return null;
   const inTarget = best.pairs.filter(([i]) => i >= before.length && i < before.length + t.length).map(([, j]) => words[j]!);

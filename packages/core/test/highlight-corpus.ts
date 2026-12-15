@@ -66,6 +66,8 @@ export const doc = (body: string, cls = "\\documentclass{article}") => `${cls}\n
 export interface SideExpect {
   /** Marked words (each must be inside a mark). */
   marked?: string[];
+  /** The marked words, all of them in order: where a marked one is elsewhere on the page too. */
+  only?: string[];
   /** Words that must not be marked: the context, or the same words elsewhere. */
   unmarked?: string[];
   /** The page the view opens at. */
@@ -357,6 +359,23 @@ The equation $x - y$ describes the model. The remainder is unchanged.
     replace: "$y - x$",
     before: { marked: ["x", "y"], unmarked: ["equation", "describes", "remainder"] },
     after: { marked: ["x", "y"], unmarked: ["equation", "describes", "remainder"] },
+  },
+  {
+    name: "typst-formula-reworked",
+    language: "typst",
+    what: "a displayed Typst formula changed, next to an unchanged paragraph with the same symbols",
+    text: `= Estimates
+
+Here $w$ is the weight, and the total follows from it.
+
+$ T = sum_(i=1)^n w_i + c $
+
+Below, the constant $c$ is small, and the weight $w$ stays fixed.
+`,
+    find: "w_i + c $",
+    replace: "w_i dot z $",
+    before: { only: ["+", "𝑐"], unmarked: ["weight", "total", "Below", "constant", "small", "fixed"] },
+    after: { only: ["⋅", "𝑧"], unmarked: ["weight", "total", "Below", "constant", "small", "fixed"] },
   },
 ];
 

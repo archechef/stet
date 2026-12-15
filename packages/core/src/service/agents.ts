@@ -215,31 +215,34 @@ export class Agents {
         }
       }
       const withdrawn: string[] = [];
-      for (const it of (await this.stet.store.items()).filter((i) => i.agent === id && isLive(i.status))) {
-        this.stet.setStatus(it, "withdrawn", "user", "agent archived");
-        await this.stet.store.putItem(it);
-        withdrawn.push(it.id);
-      }
-      // Its open notes are closed too: nobody will act on them any more.
-      for (const n of (await this.stet.store.notes()).filter((n) => n.agent === id && n.state === "open")) {
-        n.state = "resolved";
-        await this.stet.store.putNote(n);
-      }
       let worktreeRemoved = false;
+      // The folder first, then every record in one step: stopped between the two, archiving again finishes it.
       if (opts.removeWorktree) {
         await this.stet.repo.tryRun(["worktree", "remove", "--force", agent.worktree]);
         await this.stet.repo.tryRun(["branch", "-D", agent.branch]);
         worktreeRemoved = !(await pathExists(agent.worktree));
       }
-      agent.state = "archived";
-      agent.archived = { at: now(), withdrawn, worktreeRemoved };
-      await this.stet.store.putAgent(agent);
-      await this.stet.store.appendEvent({ type: "archived", agent: id, items: withdrawn, data: { worktreeRemoved } });
+      await this.stet.store.together(async () => {
+        for (const it of (await this.stet.store.items()).filter((i) => i.agent === id && isLive(i.status))) {
+          this.stet.setStatus(it, "withdrawn", "user", "agent archived");
+          await this.stet.store.putItem(it);
+          withdrawn.push(it.id);
+        }
+        // Its open notes are closed too: nobody will act on them any more.
+        for (const n of (await this.stet.store.notes()).filter((n) => n.agent === id && n.state === "open")) {
+          n.state = "resolved";
+          await this.stet.store.putNote(n);
+        }
+        agent.state = "archived";
+        agent.archived = { at: now(), withdrawn, worktreeRemoved };
+        await this.stet.store.putAgent(agent);
+        await this.stet.store.appendEvent({ type: "archived", agent: id, items: withdrawn, data: { worktreeRemoved } });
+        await this.stet.groupOps.updateGroups((await this.stet.store.items()).filter((i) => withdrawn.includes(i.id)));
+      });
       if (!worktreeRemoved) {
         const notice = `${STET_MARKER}\n# This workspace is archived\n\n${archivedMessage(agent)}\n`;
         for (const f of ["CLAUDE.local.md", "AGENTS.override.md"]) await writeInside(agent.worktree, f, notice).catch(() => undefined);
       }
-      await this.stet.groupOps.updateGroups((await this.stet.store.items()).filter((i) => withdrawn.includes(i.id)));
       return { agent, withdrawn, worktreeRemoved };
     });
   }
@@ -288,7 +291,7 @@ export class Agents {
         [agent.baseCommit, agent.lastTip, agent.syncing?.tip, agent.syncing?.base].map((c) => (c ? jjRewritten(cwd, c) : null)),
       );
       if (!baseCommit || !lastTip || (agent.syncing && (!syncTip || !syncBase))) return;
-      moved = { baseCommit, lastTip, syncing: agent.syncing ? { tip: syncTip!, base: syncBase! } : undefined };
+      moved = { baseCommit, lastTip, syncing: agent.syncing ? { ...agent.syncing, tip: syncTip!, base: syncBase! } : undefined };
     } catch {
       return; // jj couldn't say: nothing is moved on a guess
     }

@@ -104,11 +104,14 @@ const short = (s: string) => {
  */
 export function autoGroups(items: Item[], cfg: GroupingConfig, profileOf: (file: string) => LanguageProfile = profileByName): GroupDraft[] {
   const groups: GroupDraft[] = [];
-  const text = items.filter((i) => i.kind === "modify" || i.kind === "add-file");
+  // Whole files too: a chapter renamed in the round that renames a definition it uses broke the
+  // document when either was accepted alone (testing audit cdb7007).
+  const text = items.filter((i) => i.kind !== "binary");
 
   if (cfg.autoDetect.includes("repeat")) {
     const byPair = new Map<string, Item[]>();
     for (const it of text) {
+      if (it.kind !== "modify" && it.kind !== "add-file") continue;
       if (!normalizeWs(it.oldText) && !normalizeWs(it.newText)) continue;
       const key = normalizeWs(it.oldText) + "\u0000" + normalizeWs(it.newText);
       byPair.set(key, [...(byPair.get(key) ?? []), it]);
@@ -205,7 +208,7 @@ export function autoGroups(items: Item[], cfg: GroupingConfig, profileOf: (file:
   // A macro or environment renamed (or defined, or removed) with the changes that use it:
   // accepting some alone leaves a use undefined, which is an error, not a warning.
   if (cfg.autoDetect.includes("macro")) {
-    const sides = new Map(text.filter((i) => i.kind === "modify").map((i) => [i, changedSides(i)]));
+    const sides = new Map(text.map((i) => [i, changedSides(i)]));
     for (const [def, sd] of sides) {
       const rules = profileOf(def.file).definitions;
       if (!rules) continue;

@@ -208,3 +208,13 @@ export function makeItem(oldText: string, newText: string, extra: Partial<Item> 
     ...extra,
   };
 }
+
+/** Decision units: each linked group with everything linked to it, and each change in none. */
+export function decisionUnits(r: { items: readonly { id: string }[]; groups: readonly { kind: string; items: readonly string[] }[] }): string[][] {
+  const parent = new Map(r.items.map((i) => [i.id, i.id]));
+  const root = (x: string): string => (parent.get(x) === x ? x : root(parent.get(x)!));
+  for (const g of r.groups.filter((g) => g.kind === "linked")) for (const i of g.items.slice(1)) parent.set(root(i), root(g.items[0]!));
+  const by = new Map<string, string[]>();
+  for (const i of r.items) by.set(root(i.id), [...(by.get(root(i.id)) ?? []), i.id]);
+  return [...by.values()];
+}

@@ -249,6 +249,13 @@ describe("notes with a refused sync (follow-up testing cdb7007)", () => {
     expect(r.err).toContain("won't be sent again (`stet notes --agent a` lists it)");
     expect(stet(wt, "status").out).toContain("Open notes from the reviewer: N1");
     expect(stet(wt, "notes", "--agent", "a").out).toContain("N1");
+    // The command it names works, and the edits the sync refused to touch stay as they are.
+    const mine = read(wt, "main.tex");
+    expect(stet(wt, "reply", "N1", "-m", "Shorter how?").code).toBe(0);
+    expect((await s.getNote("N1")).thread.map((t) => [t.author, t.text])).toEqual([["agent", "Shorter how?"]]);
+    expect(stet(wt, "sync").code).toBe(1);
+    expect(read(wt, "main.tex")).toBe(mine);
+    expect(mine).toContain("the question");
   });
 });
 

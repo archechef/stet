@@ -87,6 +87,7 @@ export interface RecordBatch {
   items?: Item[];
   changesets?: Changeset[];
   agents?: Agent[];
+  notes?: Note[];
   events?: NewEvent[];
 }
 const BATCH_FILE = "batch.json";
@@ -498,14 +499,85 @@ export class Store {
 
   private async put(kind: Kind, v: { id: string }) {
     if (!SAFE_ID.test(v.id)) throw new Error(`Invalid id '${v.id}'.`);
+    if (this.pending) {
+      // Read first: the records as this operation sees them, its own over those on disk.
+      if (!this.cached(kind)) await this.list(kind);
+      this.pending[kind].set(v.id, structuredClone(v));
+      this.remember(kind, (records) => records.set(v.id, structuredClone(v)));
+      if (kind === "groups") this.pending.deletedGroups.delete(v.id);
+      return;
+    }
     await this.fence(`writing ${kind}`);
     // Stores made before a kind existed (notes) get its folder on first write.
     if (kind === "notes") await mkdir(this.dir(kind), { recursive: true });
     await writeJsonAtomic(join(this.dir(kind), `${v.id}.json`), v);
-    this.shared.delete(kind);
-    this.cached(kind)?.set(v.id, structuredClone(v));
-    if (kind === "items") this.itemsView = null;
+    this.remember(kind, (records) => records.set(v.id, structuredClone(v)));
     this.wrote = true;
+  }
+
+  /** Change the running operation's view of a kind's records; the ones kept for later are read again. */
+  private remember(kind: Kind, change: (records: Map<string, unknown>) => void) {
+    this.shared.delete(kind);
+    const records = this.cached(kind);
+    if (records) change(records);
+    if (kind === "items") this.itemsView = null;
+  }
+
+  /** For what writes files that depend on the records being on disk. */
+  assertNotTogether(what: string): void {
+    if (this.pending) throw new Error(`Internal error: ${what} inside \`together\`, before its records are.`);
+  }
+
+  /** What the operation inside `together` has written so far, or null. */
+  private pending: (Record<Kind, Map<string, unknown>> & { deletedGroups: Set<string>; events: NewEvent[] }) | null = null;
+
+  /**
+   * Everything `fn` writes (records and events) as one step, `writeBatch`: an interruption leaves
+   * all of it or none, and a failure in `fn` none. A decision written record by record and stopped
+   * between a change and its event was never told to the agent, and its group kept the state it had
+   * (testing audit cdb7007). Reads in `fn` see what it wrote. Only for records: what `fn` does to
+   * other files isn't taken back.
+   */
+  async together<T>(fn: () => Promise<T>): Promise<T> {
+    this.assertLocked("writing records together");
+    if (this.pending) return fn();
+    const pending = (this.pending = {
+      items: new Map(),
+      groups: new Map(),
+      changesets: new Map(),
+      agents: new Map(),
+      notes: new Map(),
+      deletedGroups: new Set(),
+      events: [],
+    });
+    const kinds = ["items", "groups", "changesets", "agents", "notes"] as const;
+    try {
+      const out = await fn();
+      this.pending = null;
+      const batch: RecordBatch = {};
+      for (const kind of kinds) if (pending[kind].size) (batch[kind] as unknown[]) = [...pending[kind].values()];
+      if (pending.deletedGroups.size) batch.deleteGroups = [...pending.deletedGroups];
+      if (pending.events.length) batch.events = pending.events;
+      if (Object.keys(batch).length) await this.writeBatch(batch);
+      return out;
+    } catch (e) {
+      // Read again: what it wrote may exist only in this operation's view.
+      for (const kind of kinds) if (pending[kind].size || (kind === "groups" && pending.deletedGroups.size)) this.forget(kind);
+      throw e;
+    } finally {
+      this.pending = null;
+    }
+  }
+
+  /** `withLock` and `together`: an operation that only writes records. */
+  step<T>(fn: () => Promise<T>): Promise<T> {
+    return this.withLock(() => this.together(fn));
+  }
+
+  private forget(kind: Kind) {
+    this.shared.delete(kind);
+    this.session?.delete(kind);
+    if (kind === "items") this.itemsView = null;
   }
 
   private itemsView: { records: Map<string, unknown>; list: readonly Item[] } | null = null;
@@ -560,10 +632,16 @@ export class Store {
   putChangeset = (v: Changeset) => this.put("changesets", v);
   putGroup = (v: Group) => this.put("groups", v);
   deleteGroup = async (id: string) => {
+    if (this.pending) {
+      if (!this.cached("groups")) await this.list("groups");
+      this.pending.groups.delete(id);
+      this.pending.deletedGroups.add(id);
+      this.remember("groups", (records) => records.delete(id));
+      return;
+    }
     await this.fence("removing a group");
     await rm(join(this.dir("groups"), `${id}.json`), { force: true });
-    this.shared.delete("groups");
-    this.cached("groups")?.delete(id);
+    this.remember("groups", (records) => records.delete(id));
     this.wrote = true;
   };
 
@@ -574,6 +652,7 @@ export class Store {
    * the rest (bug hunt v0.22.1, P1).
    */
   async writeBatch(b: RecordBatch): Promise<void> {
+    this.assertNotTogether("a batch written");
     await this.fence("writing records");
     const journal: BatchJournal = { ...b, eventsFrom: (await this.state()).nextEvent };
     await writeJsonAtomic(join(this.root, BATCH_FILE), journal);
@@ -642,6 +721,7 @@ export class Store {
     for (const it of j.items ?? []) await this.putItem(it);
     for (const c of j.changesets ?? []) await this.putChangeset(c);
     for (const a of j.agents ?? []) await this.putAgent(a);
+    for (const n of j.notes ?? []) await this.putNote(n);
     const have = new Set((await this.events(j.eventsFrom - 1)).map((e) => e.seq));
     for (const [k, e] of (j.events ?? []).entries()) {
       const seq = j.eventsFrom + k;
@@ -659,6 +739,10 @@ export class Store {
   async appendEvent(e: NewEvent): Promise<StetEvent> {
     this.assertLocked("appending an event");
     const s = await this.state();
+    if (this.pending) {
+      this.pending.events.push(structuredClone(e));
+      return { seq: s.nextEvent + this.pending.events.length - 1, at: new Date().toISOString(), ...e };
+    }
     const ev: StetEvent = { seq: s.nextEvent, at: new Date().toISOString(), ...e };
     s.nextEvent++;
     await this.saveState(s);

@@ -16,11 +16,10 @@ async function interrupted() {
   // The reviewer's own commit: the agent's next sync replays its change onto it.
   edit(repo, "main.tex", "the problem", "the question");
   git(repo, "commit", "-qam", "mine");
-  // The agent's record fails to save after the checkout (the second write of the sync).
+  // The agent's record fails to save after the checkout (written first with what it is syncing to, then without).
   const put = stet.store.putAgent.bind(stet.store);
-  let n = 0;
   const spy = vi.spyOn(stet.store, "putAgent").mockImplementation(async (a) => {
-    if (++n === 2) throw new Error("disk full");
+    if (!a.syncing) throw new Error("disk full");
     return put(a);
   });
   await expect(stet.sync("a")).rejects.toThrow(/disk full/);

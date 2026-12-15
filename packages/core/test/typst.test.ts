@@ -26,7 +26,7 @@ import type { Item, MoveInfo } from "../src/model.js";
 import { settleParts } from "../src/parts.js";
 import { type Edit, splitText } from "../src/split.js";
 import { normalizeWs, paragraphChange } from "../src/text.js";
-import { edit, git, makeItem, read, setup, write } from "./helpers.js";
+import { decisionUnits, edit, git, makeItem, read, setup, write } from "./helpers.js";
 import { hasTypst, requireRenderers } from "./render-test-tools.js";
 
 const TYPST = PROFILES.find((p) => p.id === "typst") as LanguageProfile | undefined;
@@ -620,16 +620,6 @@ async function submitTyp(before: Files, after: Files, groups?: any[]): Promise<R
   return { items: r.items, groups: gs, warnings: r.warnings, moves: r.moves, stet, repo };
 }
 
-/** Decision units: each linked group with everything linked to it, and each change in none. */
-function units(r: Run): string[][] {
-  const parent = new Map(r.items.map((i) => [i.id, i.id]));
-  const root = (x: string): string => (parent.get(x) === x ? x : root(parent.get(x)!));
-  for (const g of r.groups.filter((g) => g.kind === "linked")) for (const i of g.items.slice(1)) parent.set(root(i), root(g.items[0]!));
-  const by = new Map<string, string[]>();
-  for (const i of r.items) by.set(root(i.id), [...(by.get(root(i.id)) ?? []), i.id]);
-  return [...by.values()];
-}
-
 /** What must hold for any Typst document a review can produce from `before` and `after`. */
 function wellFormedTyp(result: Files, before: Files, after: Files, what: string) {
   const all = (fs: Files) =>
@@ -694,7 +684,7 @@ async function checkTyp(before: Files, after: Files, groups?: any[]) {
     if (rest.length) await other.stet.accept(rest, { overrideLinked: true });
     wellFormedTyp(readAll(other.repo), before, after, `accepting all but ${shown}`);
   };
-  const todo = units(r);
+  const todo = decisionUnits(r);
   const workers = Array.from({ length: Math.min(4, todo.length) }, async () => {
     for (let u = todo.shift(); u; u = todo.shift()) await check(u);
   });
@@ -1183,7 +1173,7 @@ async function compilesInEveryReview(before: Files, after: Files): Promise<Run> 
   );
   expect(read(r.repo, "main.typ")).toBe(after["main.typ"]);
   if (hasTypst) compile(r.repo, "accepting everything");
-  for (const u of units(r)) {
+  for (const u of decisionUnits(r)) {
     const [fresh, other] = await Promise.all([submitTyp(before, after), submitTyp(before, after)]);
     await fresh.stet.accept(u);
     await other.stet.reject(u);

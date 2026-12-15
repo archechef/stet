@@ -70,6 +70,7 @@ function check(name: string, side: "after" | "before", shown: Shown | null, exp:
   // Never a page shown with nothing on it: marks, the spot of a change, or its lines as approximate.
   expect(s.marks.length + (s.gaps?.length ?? 0) + (s.approx?.length ?? 0), `${say}: nothing shown`).toBeGreaterThan(0);
   if (exp.page !== undefined) expect(s.page, `${at}: page`).toBe(exp.page);
+  if (exp.only) expect(marked, `${at}: the marked words`).toEqual(exp.only);
   for (const m of exp.marked ?? [])
     expect(
       words.some((w) => same(w, m) && inside(w, s.marks)),
