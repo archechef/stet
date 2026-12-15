@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 — 2026-12-15
 
 The preview of all changes, easier to move around in:
 - **Go straight to a page:** type its number in the bar (or press `G`), and `Home` and `End` go to the first and last page. Only ◀ and ▶ turned pages, one at a time. A page you turn or jump to opens at its top, not where the last one was scrolled to.
@@ -52,6 +52,7 @@ Fixes from the follow-up testing of 0.25.0:
 - **Diff whole file** (*Review file* until now) is offered only for files with changes in their text (it opened to "no changes" for an added or binary one), and its title counts what it shows and what it leaves out. A renamed binary file says so, with both names. Competing proposals for the same text, shown in your lines, say which is whose.
 - **Several projects in a window:** the **Undo** button names the project, as ids repeat. The filter lists agents and files per project (two `README.md` were one entry), and can show one project only.
 - **The command line's next steps:** `stet status` and `stet list` in your project folder name the workspaces there are, instead of asking you to create one. `stet review` suggests accepting only where something waits for you, and not in an agent's workspace. After `stet submit`, the `stet_group` tool is named only to agents that have it. `stet agent new` prints commands that run where `stet` isn't on the PATH. Accepting on another branch says how to switch back. The README's quick-start says that its ids are examples.
+- **Typst: Stet asks again about hidden proposals.** Tinymist turns VS Code's inline hints off in Typst files, which hides proposed text when word wrap is on. Stet offers to turn them back on, but versions up to 0.24.0 noted the question as answered as soon as it appeared, and 0.25.0 read that as **Leave it**: proposals stayed hidden without a word. Only **Leave it** is remembered now, and the old notes are ignored, so you are asked once more.
 
 Fixes from the testing audit before 1.0:
 - **New, renamed and deleted files are linked with the definitions they use.** A new chapter that uses a macro (or a Typst function) defined in the same round could be accepted without it, and the document no longer compiled. The same for a file that is renamed, or deleted with a definition in it.
@@ -59,8 +60,6 @@ Fixes from the testing audit before 1.0:
 - **A submit stopped before its last step** blocked the agent's next ones, with a wrong message about staged changes. The next submit now repairs it.
 - **An accept or undo stopped while writing** could leave a temporary `.stet-….tmp` file in your project. Recovery now removes it.
 - **PDF previews** could mark an earlier, similar phrase on the page instead of the changed one.
-
-- **Typst: Stet asks again about hidden proposals.** Tinymist turns VS Code's inline hints off in Typst files, which hides proposed text when word wrap is on. Stet offers to turn them back on, but versions up to 0.24.0 noted the question as answered as soon as it appeared, and 0.25.0 read that as **Leave it**: proposals stayed hidden without a word. Only **Leave it** is remembered now, and the old notes are ignored, so you are asked once more.
 
 ## 0.25.0 — 2026-12-08
 
