@@ -574,8 +574,22 @@ export class StetExtension implements Host, vscode.Disposable {
       }
       return undefined;
     };
-    const el = find();
-    if (el) await this.history.reveal(el, { select: true, focus: false }).then(undefined, (e: unknown) => warn("Showing a change in History", e));
+    const selected = () => {
+      const n = this.history.selection[0]?.node;
+      return n?.type === "item" && n.item.id === item.id && this.history.selection[0]!.project === project;
+    };
+    // VS Code 1.101 can lose rows' children while it loads a view it opens (fixed in later versions):
+    // the change had no row there, and revealing it selected nothing, without an error. A redraw
+    // loads them; VS Code reveals only once it is done.
+    for (const again of [false, true]) {
+      if (again) this.panel.historyChanged.fire(undefined);
+      const el = find();
+      if (!el) return;
+      await this.history.reveal(el, { select: true, focus: false }).then(undefined, (e: unknown) => warn("Showing a change in History", e));
+      // VS Code reports the selection a moment later.
+      for (let i = 0; i < 10 && !selected(); i++) await new Promise((r) => setTimeout(r, 20));
+      if (selected()) return;
+    }
   }
 
   allProjects(): Project[] {

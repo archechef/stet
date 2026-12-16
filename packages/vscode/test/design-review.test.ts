@@ -5,7 +5,7 @@ import { changeActions, undoText } from "../src/actions.js";
 import { Navigation } from "../src/commands/navigation.js";
 import { ReviewCommands } from "../src/commands/review.js";
 import type { El } from "../src/common.js";
-import type { StetExtension } from "../src/extension.js";
+import { StetExtension } from "../src/extension.js";
 import { filterFor, firstRounds, type PanelFilter, type Snapshot, TreeModel } from "../src/model.js";
 import type { Project } from "../src/project.js";
 import { bulkQuestion, hiddenText, rejectManyTitle, rejectTitle, undidText } from "../src/questions.js";
@@ -436,7 +436,7 @@ describe("new replies have a way to them", () => {
     expect(noted.went).toEqual(["note N1"]);
   });
 
-  it("selects a decided one in History after the redraw that marking it read causes (CI, v0.26.0)", async () => {
+  it("selects a decided one in History after the redraw that marking it read causes", async () => {
     const h = hub({ P: snapshot([old]) });
     const order: string[] = [];
     (h.ext as any).onProjectChanged = async () => void order.push("redraw");
@@ -445,6 +445,32 @@ describe("new replies have a way to them", () => {
     (h.ext.navigation as any).showDiff = async (e: El) => h.ext.replies.markRead(e.project, (e.node as { item: Item }).item);
     await h.ext.replies.show();
     expect(order).toEqual(["redraw", "select 1.2"]);
+  });
+
+  it("draws History again where VS Code has lost the change's row, then selects it (CI on VS Code 1.101, v0.26.0)", async () => {
+    const reveal = async (works: (drawn: number) => boolean) => {
+      const h = hub({ P: snapshot([old]) });
+      const log: string[] = [];
+      let drawn = 0;
+      h.ext.panel.historyChanged.event(() => {
+        drawn++;
+        log.push("redraw");
+      });
+      const history = {
+        selection: [] as El[],
+        reveal: async (e: El) => {
+          log.push(`reveal ${(e.node as { item: Item }).item.id}`);
+          if (works(drawn)) setTimeout(() => (history.selection = [e]), 5);
+        },
+      };
+      (h.ext as any).history = history;
+      await StetExtension.prototype.revealInHistory.call(h.ext, old, h.ps[0]!);
+      return log;
+    };
+    expect(await reveal(() => true)).toEqual(["reveal 1.2"]);
+    expect(await reveal((drawn) => drawn > 0)).toEqual(["reveal 1.2", "redraw", "reveal 1.2"]);
+    // Never: it stops, without an error.
+    expect(await reveal(() => false)).toEqual(["reveal 1.2", "redraw", "reveal 1.2"]);
   });
 
   it("lists several, the open ones first, with the reply and where it is; a read one is gone", async () => {

@@ -108,8 +108,7 @@ export class UnreadReplies {
     } else {
       const el: El = { project, node: { type: "item", item: t.item, parent: "" } };
       if (isLiveItem(t.item)) return this.ext.navigation.showItem(el);
-      // Its row last: opening the diff marks it read, which redraws History, and a redraw after the
-      // row was selected may lose the selection.
+      // Its row last: opening the diff marks it read, which redraws History.
       await this.ext.navigation.showDiff(el);
       await this.ext.revealInHistory(t.item, project);
     }
