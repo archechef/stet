@@ -29,9 +29,9 @@ import {
   type ItemStatus,
   isAgentKind,
   isGroupKind,
-  isInside,
   isLive,
   isNoteId,
+  isWithin,
   itemEffect,
   libraryDirectory,
   missingCliPart,
@@ -131,7 +131,7 @@ async function readJsonArg<T>(arg: string | undefined): Promise<T | undefined> {
 async function agentId(stet: Stet, opt: Opts, cwd: string): Promise<string> {
   if (opt.agent) return (await agentOption(stet, opt))!;
   // In the project folder it said to create a workspace, though there were some (follow-up testing cdb7007).
-  if (!(await workspaceOf(stet, cwd)) && isInside(cwd, stet.mainPath)) {
+  if (!(await stet.agentAt(cwd)) && (await isWithin(cwd, stet.mainPath))) {
     const active = (await stet.listAgents()).filter((a) => a.state === "active").map((a) => a.id);
     if (active.length)
       throw new StetError(
@@ -141,9 +141,6 @@ async function agentId(stet: Stet, opt: Opts, cwd: string): Promise<string> {
   }
   return (await stet.agentForCwd(cwd)).id;
 }
-
-/** The agent whose workspace `cwd` is in, if any (archived ones too). Only looks at the paths. */
-const workspaceOf = async (stet: Stet, cwd: string) => (await stet.listAgents()).find((a) => isInside(cwd, a.worktree));
 
 const STATUSES: readonly ItemStatus[] = ITEM_STATUSES;
 
@@ -617,7 +614,7 @@ export const COMMANDS: Command[] = [
       const changesets = await stet.listChangesets();
       if (opt.json) return out(() => {}, { items, groups: groups.filter((g) => g.items.some((i) => items.some((x) => x.id === i))) });
       // An agent may look, but the reviewer's commands are refused in its workspace: not suggested there.
-      const inside = await workspaceOf(stet, cwd);
+      const inside = await stet.agentAt(cwd);
       const share = inside ? null : await stet.shareStatus().catch(() => null);
       // Only when there are agents to share with (it showed before any agent existed).
       const agents = (await stet.listAgents()).filter((a) => a.state === "active");

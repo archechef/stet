@@ -1,5 +1,5 @@
 /** Comparing file system paths the way the platform does (Windows: either slash, any case). */
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
 /** Whether something exists at `p` (following links). */
@@ -23,3 +23,15 @@ export function isInside(child: string, parent: string): boolean {
   const p = foldPath(parent);
   return c === p || c.startsWith(p + "/");
 }
+
+const real = (p: string): Promise<string> => realpath(p).catch(() => resolve(p));
+
+/**
+ * `samePath` for a path the user or the system gave (a folder opened, the current directory)
+ * against one from git, which names a folder by its real path: the same folder through a link
+ * (macOS's `/var`), or by its short name on Windows (`RUNNER~1`), is the same place.
+ */
+export const samePlace = async (a: string, b: string): Promise<boolean> => samePath(a, b) || samePath(await real(a), await real(b));
+
+/** `isInside` for such paths (see `samePlace`). */
+export const isWithin = async (child: string, parent: string): Promise<boolean> => isInside(child, parent) || isInside(await real(child), await real(parent));

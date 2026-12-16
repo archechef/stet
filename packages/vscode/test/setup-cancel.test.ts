@@ -1,6 +1,6 @@
 /** Escape in the setup wizard and the project picker (usability review v0.25.0). */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Stet } from "@stet/core";
@@ -27,9 +27,15 @@ const ext = () =>
   }) as unknown as StetExtension;
 
 describe("Escape at setup's language question", () => {
-  it("comes before the first commit, so it leaves nothing done; setup again then finishes", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stet-setup-"));
-    dirs.push(dir);
+  // Through a link too: git names the folder by its real path, and setup took it for a folder of a
+  // larger repository (CI on macOS and Windows, v0.26.0).
+  it.each(["its own path", "a link"])("comes before the first commit, so it leaves nothing done; setup again then finishes (opened by %s)", async (by) => {
+    const top = mkdtempSync(join(tmpdir(), "stet-setup-"));
+    dirs.push(top);
+    const folder = join(top, "thesis");
+    mkdirSync(folder);
+    const dir = by === "a link" ? join(top, "link") : folder;
+    if (dir !== folder) symlinkSync(folder, dir, process.platform === "win32" ? "junction" : "dir");
     const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
     git("init", "-q");
     git("config", "user.name", "T");
@@ -46,6 +52,7 @@ describe("Escape at setup's language question", () => {
     expect(fake.quickPickTitles[0]).toMatch(/which language is the project written in/);
     expect(() => git("rev-parse", "-q", "--verify", "HEAD")).toThrow();
     expect(fake.warnings.join("\n")).not.toContain("no commits yet");
+    expect(fake.warnings.join("\n")).not.toContain("is a folder of the git repository");
     expect(fake.errors).toEqual([]);
 
     // Again, answered: the commit, and Stet set up in the language picked.

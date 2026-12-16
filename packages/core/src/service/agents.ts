@@ -25,7 +25,7 @@ import {
   notifyMode,
   notifyTriggers,
 } from "../model.js";
-import { isInside, pathExists, samePath } from "../paths.js";
+import { isInside, isWithin, pathExists, samePath } from "../paths.js";
 import { writeInside } from "../safefs.js";
 import type { AgentStatus, Stet } from "../service.js";
 import { changedToolConfigs, type WorkspaceResult, writeWorkspaceFiles } from "../workspace.js";
@@ -135,11 +135,26 @@ export class Agents {
     });
   }
 
+  /**
+   * The agent `cwd` is in the workspace of, if any: an archived one only where no other has that
+   * folder now. Only looks at the paths.
+   */
+  async agentAt(cwd: string): Promise<Agent | undefined> {
+    let archived: Agent | undefined;
+    for (const a of await this.stet.store.agents()) {
+      if (!(await isWithin(cwd, a.worktree))) continue;
+      if (a.state !== "archived") return a;
+      archived ??= a;
+    }
+    return archived;
+  }
+
   /** The agent whose worktree contains `cwd`; adopts matching worktrees made by other tools. */
   async agentForCwd(cwd: string): Promise<Agent> {
     // A known workspace's git link is checked before git runs there: a link to a repository the
     // agent made would make git read that repository's config.
-    const registered = (await this.stet.store.agents()).find((a) => a.state !== "archived" && isInside(cwd, a.worktree));
+    const at = await this.agentAt(cwd);
+    const registered = at?.state === "archived" ? undefined : at;
     if (registered) await this.checkWorktree(registered.worktree);
     const wt = new Repo(cwd, this.stet.untrustedConfig);
     const top = await wt.tryRun(["rev-parse", "--show-toplevel"]);

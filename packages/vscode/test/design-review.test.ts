@@ -1,5 +1,5 @@
 /** The design suggestions of the usability review of v0.25.0: prompts, undo, filter, the commit step, replies, resuming. */
-import type { Agent, Changeset, Group, Item, Note } from "@stet/core";
+import { type Agent, type Changeset, foldPath, type Group, type Item, type Note } from "@stet/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeActions, undoText } from "../src/actions.js";
 import { Navigation } from "../src/commands/navigation.js";
@@ -59,7 +59,7 @@ function hub(projects: Record<string, Snapshot>, opts: { visible?: boolean; memo
   );
   const ext: any = {
     allProjects: () => ps,
-    projects: new Map(ps.map((p) => [p.mainPath, p])),
+    projects: new Map(ps.map((p) => [foldPath(p.mainPath), p])),
     models: new Map<string, TreeModel>(),
     model(p: Project, mode: "review" | "history" = "review") {
       const key = `${mode}|${p.mainPath}`;
@@ -80,7 +80,7 @@ function hub(projects: Record<string, Snapshot>, opts: { visible?: boolean; memo
     saveFiles: async () => undefined,
     revealInHistory: async (i: Item) => void went.push(`history ${i.id}`),
     targetItem: async (arg: any) => {
-      const p = arg.project ?? ext.projects.get(arg.path);
+      const p = arg.project ?? ext.projects.get(foldPath(arg.path));
       const item = ext.model(p).item(arg.node?.item.id ?? arg.id);
       return item && { project: p, item };
     },
@@ -426,7 +426,7 @@ describe("new replies have a way to them", () => {
     fake.notificationAnswers.push("Reply…");
     const past = hub({ P: snapshot([old]) });
     await past.ext.replies.show();
-    expect(past.went).toEqual(["history 1.2", "diff 1.2"]);
+    expect(past.went).toEqual(["diff 1.2", "history 1.2"]);
     // The diff doesn't show the conversation: the reply does, with no working link from its text.
     expect(fake.notifications).toEqual(["a on 1.2 (accepted): “It repeats [x] (command:y) the definition.”"]);
     expect(ran).toEqual([["stet.comment", { path: "/w/P", id: "1.2" }]]);
@@ -434,6 +434,17 @@ describe("new replies have a way to them", () => {
     const noted = hub({ P: snapshot([], { notes: [note] }) });
     await noted.ext.replies.show();
     expect(noted.went).toEqual(["note N1"]);
+  });
+
+  it("selects a decided one in History after the redraw that marking it read causes (CI, v0.26.0)", async () => {
+    const h = hub({ P: snapshot([old]) });
+    const order: string[] = [];
+    (h.ext as any).onProjectChanged = async () => void order.push("redraw");
+    (h.ext as any).revealInHistory = async (i: Item) => void order.push(`select ${i.id}`);
+    // As the real one: opening the diff marks it read.
+    (h.ext.navigation as any).showDiff = async (e: El) => h.ext.replies.markRead(e.project, (e.node as { item: Item }).item);
+    await h.ext.replies.show();
+    expect(order).toEqual(["redraw", "select 1.2"]);
   });
 
   it("lists several, the open ones first, with the reply and where it is; a read one is gone", async () => {

@@ -340,7 +340,15 @@ exports.run = async () => {
         check(
           "New replies goes to a reply on a decided change, in History",
           said1 && label && inHistory,
-          JSON.stringify({ said1, front: vscode.window.tabGroups.activeTabGroup.activeTab?.label, text: button.text, label, inHistory }),
+          JSON.stringify({
+            said1,
+            front: vscode.window.tabGroups.activeTabGroup.activeTab?.label,
+            text: button.text,
+            label,
+            inHistory,
+            history: api.tree.ext.history.visible,
+            selected: api.tree.ext.history.selection.map((e) => e.node?.item?.id ?? e.node?.type ?? e.project.name),
+          }),
         );
         check("and the button goes once it is read", !api.tree.ext.replies.threads().length, "");
         await run("notifications.clearAll");

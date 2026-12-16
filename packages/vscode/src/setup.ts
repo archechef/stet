@@ -1,7 +1,7 @@
 /** *Set up project*: a folder made a Stet project, with git and an identity for commits if it has none. */
 import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, foldPath, gitIdentity, jj, matchesAny, plural, Repo, readLibrary, Stet, usesJj } from "@stet/core";
+import { buildIgnores, DOCUMENT_LANGUAGES, documentProfile, gitIdentity, jj, matchesAny, plural, Repo, readLibrary, Stet, samePlace, usesJj } from "@stet/core";
 import * as vscode from "vscode";
 import type { StetExtension } from "./extension.js";
 import type { Project } from "./project.js";
@@ -80,8 +80,9 @@ export class SetupWizard {
     }
     // A folder inside a larger repository: Stet works on the whole repository (its store, the
     // agents' workspaces with every file of it). Said, with a way out, before anything changes:
-    // the parent was set up while the messages named the folder (release readiness 0d3e305).
-    const root = loc && foldPath(loc.mainPath) !== foldPath(dir) ? loc.mainPath : null;
+    // the parent was set up while the messages named the folder (release readiness 0d3e305). A folder
+    // opened through a link is the repository itself, which git names by its real path.
+    const root = loc && !(await samePlace(loc.mainPath, dir)) ? loc.mainPath : null;
     if (root) {
       const go = `Set up ${basename(root)}`;
       const ok = await vscode.window.showWarningMessage(

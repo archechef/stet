@@ -1174,6 +1174,11 @@ export class Stet {
     return this.agentOps.refreshWorkspaces(...a);
   }
 
+  /** {@link Agents.agentAt} */
+  agentAt(...a: Parameters<Agents["agentAt"]>): ReturnType<Agents["agentAt"]> {
+    return this.agentOps.agentAt(...a);
+  }
+
   /** {@link Agents.agentForCwd} */
   agentForCwd(...a: Parameters<Agents["agentForCwd"]>): ReturnType<Agents["agentForCwd"]> {
     return this.agentOps.agentForCwd(...a);

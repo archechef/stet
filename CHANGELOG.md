@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Fixes:
+- **A project opened through a link** (or, on Windows, by a short folder name such as `RUNNER~1`) was taken for a folder inside a larger repository by **Set up project**, which asked to set up "the repository" instead. `stet status` and `stet list` there suggested creating a workspace although there were some. Stet now compares where the folders really are.
+- **The new-replies button** opens a decided change's diff and then selects the change in History, so that the selection stays.
+
 ## 0.26.0 — 2026-12-15
 
 The preview of all changes, easier to move around in:

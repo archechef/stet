@@ -5,7 +5,7 @@
  * event once, no journal left. `crash.perf.ts` kills at points in time instead, which may miss a write.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Stet } from "../src/service.js";
@@ -120,7 +120,8 @@ async function state({ repo, wt }: Prepared) {
 }
 
 function run(p: Prepared, crash?: { at: number; log: string }) {
-  const root = dirname(p.repo);
+  // As git names it: the CLI's paths are real ones, and macOS's temp folder is behind a link.
+  const root = realpathSync(dirname(p.repo));
   const env = { ...process.env, NO_COLOR: "1", ...(crash ? { STET_CRASH_AT: `${crash.at}`, STET_CRASH_ROOT: root, STET_CRASH_LOG: crash.log } : {}) };
   const r = spawnSync(process.execPath, [...(crash ? ["--require", PRELOAD] : []), CLI_DIST, ...p.args], { cwd: p.cwd, encoding: "utf8", env });
   return { code: r.status, killed: r.signal === "SIGKILL", out: `${r.stdout}${r.stderr}` };

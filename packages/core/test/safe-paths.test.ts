@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { INBOX_FILE, InboxWriter } from "../src/inbox.js";
 import type { Item } from "../src/model.js";
+import { isWithin, samePlace } from "../src/paths.js";
 import { readInside } from "../src/safefs.js";
 import { isSafeRepoPath } from "../src/text.js";
 import { dirLink, edit, git, outsideDir, PAPER, read, setup, write } from "./helpers.js";
@@ -22,6 +23,37 @@ describe("accept through links in the project (Codex review 2026-09, F3)", () =>
       expect(existsSync(join(target, "new.tex"))).toBe(false);
     }
     expect((await stet.getItem(item!.id))!.status).toBe("pending");
+  });
+});
+
+describe("a folder named by a link, where git names it by its real path (CI on macOS and Windows, v0.26.0)", () => {
+  it("is the same place, and what is in it is inside", async () => {
+    const real = outsideDir();
+    write(real, "sub/a.tex", "x");
+    const link = join(outsideDir(), "link");
+    dirLink(real, link);
+    expect(await samePlace(link, real)).toBe(true);
+    expect(await isWithin(join(link, "sub"), real)).toBe(true);
+    expect(await isWithin(real, link)).toBe(true);
+    expect(await samePlace(join(link, "sub"), real)).toBe(false);
+    expect(await isWithin(real, join(link, "sub"))).toBe(false);
+    // Not there (an archived agent's workspace): compared as written.
+    expect(await samePlace(join(real, "gone"), join(real, "gone"))).toBe(true);
+    expect(await isWithin(real, join(real, "gone"))).toBe(false);
+  });
+
+  it("finds the agent whose workspace it is", async () => {
+    const { stet, repo } = await setup({ "main.tex": PAPER });
+    const { worktree } = await stet.newAgent("a");
+    const link = join(outsideDir(), "link");
+    dirLink(worktree, link);
+    expect((await stet.agentAt(link))?.id).toBe("a");
+    expect((await stet.agentForCwd(link)).id).toBe("a");
+    expect(await stet.agentAt(repo)).toBeUndefined();
+    // An archived agent that had the folder before doesn't hide the one that has it now.
+    const b = await stet.newAgent("b");
+    await stet.store.withLock(async () => stet.store.putAgent({ ...(await stet.store.getAgent("a"))!, state: "archived", worktree: b.worktree }));
+    expect((await stet.agentAt(b.worktree))?.id).toBe("b");
   });
 });
 
